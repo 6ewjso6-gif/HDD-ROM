@@ -1,0 +1,29 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] device/polaris: 内置 HDD 开机动画（眼徽呼吸）
+
+【素材】用户提供的眼徽 GIF：640×480 / 122 帧 / 3.66s @33.3fps
+
+【处理】
+  1. 提取 122 帧 PNG
+  2. 裁切到眼徽区 (43,0)-(585,480) = 542×480
+  3. 放大到 1080×956（屏宽 100%），居中
+  4. 转 WEBP q=88（17.1M → 6.8M，压缩 60%）
+  5. desc.txt: `1080 2160 30` + `p 0 0 part0`（无限循环）
+  6. **zip -0 不压缩**（bootanimation 必须不压缩）
+
+【产物】hdd-rom/prebuilt/bootanim/bootanimation.zip 6.8MB
+
+diff --git a/device.mk b/device.mk
+--- a/device.mk
++++ b/device.mk
+@@ -100,3 +100,10 @@
+ # WiFi
+ PRODUCT_PACKAGES += \
+     TargetWifiOverlay
++
++# ===== HDD 开机动画（眼徽呼吸，122 帧 1080x956）=====
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/prebuilt/bootanim/bootanimation.zip:$(TARGET_COPY_OUT_SYSTEM)/media/bootanimation.zip
++
++PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
++    persist.sys.bootanim.play_sound=1

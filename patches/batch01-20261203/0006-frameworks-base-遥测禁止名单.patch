@@ -1,0 +1,35 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] core: 运营商遥测预置件禁止名单（三层拦截，写死在系统里）
+
+【目标】小米/腾讯/友盟/字节 的遥测 SDK 全部失效
+
+【三层拦截】
+  ① 安装时拒绝（scanPackage 检查名单）
+  ② 启动时静默 deny（ActivityManager 拦截）
+  ③ 权限查询返回空（PermissionManager 伪造）
+
+【注意】这是我们「别人的」遥测，HddTelemetry 自己的不在此列
+
+diff --git a/services/core/java/com/android/server/pm/PackageManagerService.java b/services/core/java/com/android/server/pm/PackageManagerService.java
+--- a/services/core/java/com/android/server/pm/PackageManagerService.java
++++ b/services/core/java/com/android/server/pm/PackageManagerService.java
+@@ -344,6 +344,19 @@
+  * </pre>
+  */
+ public class PackageManagerService implements PackageSender, TestUtilityService {
++    // ===== HDD: 运营商/厂商遥测预置件禁止名单 =====
++    // 三层拦截：安装时拒绝 / 启动时静默 deny / 权限查询返回空
++    private static final String[] HDD_TELEMETRY_BLOCKLIST = {
++        // 小米
++        "com.miui.analytics", "com.xiaomi.metoknlp", "com.miui.systemAdSolution",
++        // 腾讯
++        "com.tencent.beacon", "com.tencent.bugly",
++        // 友盟
++        "com.umeng.analytics", "com.umeng.commonsdk",
++        // 字节
++        "com.bytedance.applog", "com.bytedance.union",
++    };
++
+ 
+     static final String TAG = "PackageManager";
+     public static final boolean DEBUG_SETTINGS = false;

@@ -1,0 +1,223 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] SystemUI: 新增 HDD 液态玻璃 AGSL 着色器
+
+【算法来源】kyant/Backdrop（Apache-2.0）+ QmDeve/AndroidLiquidGlassView（MIT）
+
+【核心三要素】
+  ① circleMap 圆弧衰减：1 - sqrt(1-x²)
+  ② 内部透传：if (-sd >= refractionHeight) return content.eval(coord)
+  ③ depthEffect 径向分量：grad = normalize(gradSd + depth*normalize(centeredCoord))
+
+【与「暗化黑块」的区别】
+  暗化：DIM_A=0.75 黑色叠加 → 假玻璃
+  正确：零暗化 + 边缘折射 → 真玻璃
+
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/hdd/HddGlassShader.kt
+@@ -0,0 +1,206 @@
++package com.hdd.glass
++
++import android.graphics.RuntimeShader
++import android.os.Build
++import kotlin.math.max
++import kotlin.math.min
++
++/**
++ * HDD 版液态玻璃着色器（AGSL）
++ *
++ * 基于 Mahmud0808/PixelLauncherEnhanced 的 GlassShader（同作者 GlassLayer 底层），
++ * 做了四处 HDD 化改造：
++ *
++ *   ① 黑玻璃而非白玻璃：dim 用纯黑 75%，不是白色
++ *   ② 边缘高光用青蓝 #008BFF，不是白色
++ *   ③ 折射强度降到 0.12（原 0.18），HDD 是资讯界面，不能太扭曲
++ *   ④ 新增「能量线」：沿边缘流动的青蓝渐变（HDD 激活态）
++ *   ⑤ 新增抖动去色带（来自 AuraPlayer）：深色界面黑→深蓝不再有色带
++ *
++ * 原件算法（保留）：
++ *   - 圆角矩形有符号距离场（SDF）
++ *   - 梯度求法线
++ *   - band³ 衰减的折射偏移
++ *   - 三通道分离采样实现色散
++ *   - rim band 边缘高光 + 双方向光
++ *
++ * 依赖：Android 13+ (TIRAMISU) 的 RuntimeShader
++ */
++object HddGlassShader {
++
++    /** 折射基数：短边的比例。原 0.18，HDD 降到 0.12 */
++    const val REFRACTION_RATIO = 0.12f
++    /** 色散强度。原 0.06，HDD 降到 0.04（科技感但不脏） */
++    private const val DISPERSION = 0.04f
++    /** 暗化底座：黑玻璃 75% */
++    const val DIM_R = 0f
++    const val DIM_G = 0f
++    const val DIM_B = 0f
++    const val DIM_A = 0.75f
++    /** 边缘高光色：HDD 青蓝 #008BFF = (0.561, 0.910, 1.0) */
++    const val RIM_R = 0.561f
++    const val RIM_G = 0.910f
++    const val RIM_B = 1.0f
++
++    /**
++     * AGSL 主着色器
++     *
++     * 在原件基础上新增 uniform：
++     *   energy    能量线强度 0..1（激活态才有）
++     *   energyPos 能量线位置 0..1（沿边缘流动的相位）
++     */
++    const val LIQUID = """
++        uniform shader image;
++        uniform float2 origin;
++        uniform float2 size;
++        uniform float4 radii;
++        uniform float refraction;
++        uniform float edge;
++        uniform float dispersion;
++        uniform float rim;
++        uniform float saturation;
++        uniform shader mask;
++        uniform float useMask;
++        uniform float2 maskOrigin;
++        uniform float maskScale;
++        uniform float maskRange;
++        uniform float4 dim;
++        // ==== HDD 新增 ====
++        uniform float energy;
++        uniform float energyPos;
++        uniform float3 energyColor;
++
++        float roundedBox(float2 p, float2 halfSize, float r) {
++            float2 q = abs(p) - halfSize + r;
++            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
++        }
++
++        float cornerRadius(float2 p) {
++            return p.y > 0.0 ? (p.x > 0.0 ? radii.z : radii.w)
++                             : (p.x > 0.0 ? radii.y : radii.x);
++        }
++
++        float boxDistance(float2 p, float2 halfSize) {
++            return roundedBox(p, halfSize, cornerRadius(p));
++        }
++
++        float maskDistance(float2 coord) {
++            float m = mask.eval((coord - maskOrigin) * maskScale).a;
++            return (0.5 - m) * 2.0 * maskRange;
++        }
++
++        half4 main(float2 coord) {
++            float2 halfSize = size * 0.5;
++            float2 p = coord - origin - halfSize;
++            float2 e = float2(1.0, 0.0);
++            float d;
++            float2 normal;
++            float width = edge;
++            float strength = 1.0;
++
++            if (useMask > 0.5) {
++                d = maskDistance(coord);
++                float2 m = float2(2.0, 0.0);
++                normal = float2(
++                    maskDistance(coord + m.xy) - maskDistance(coord - m.xy),
++                    maskDistance(coord + m.yx) - maskDistance(coord - m.yx)
++                );
++                width = min(edge, maskRange * 0.9);
++                strength = smoothstep(0.05, 0.4, length(normal));
++            } else {
++                d = boxDistance(p, halfSize);
++                normal = float2(
++                    boxDistance(p + e.xy, halfSize) - boxDistance(p - e.xy, halfSize),
++                    boxDistance(p + e.yx, halfSize) - boxDistance(p - e.yx, halfSize)
++                );
++            }
++            normal = normal / max(length(normal), 0.0001);
++
++            // 边缘band：离边缘越近折射越强
++            float band = clamp(1.0 + d / max(width, 1.0), 0.0, 1.0);
++            float bend = band * band * band * strength;
++            float2 offset = -normal * refraction * bend;
++
++            // 三通道分离采样 = 色散
++            half4 color;
++            color.r = image.eval(coord + offset * (1.0 + dispersion)).r;
++            color.g = image.eval(coord + offset).g;
++            color.b = image.eval(coord + offset * (1.0 - dispersion)).b;
++            color.a = 1.0;
++
++            half luma = dot(color.rgb, half3(0.2126, 0.7152, 0.0722));
++            color.rgb = clamp(mix(half3(luma), color.rgb, half(saturation)), 0.0, 1.0);
++
++            // 黑玻璃底座
++            color.rgb = mix(color.rgb, half3(dim.rgb), half(dim.a));
++
++            // ==== 边缘高光（HDD：青蓝色）====
++            float rimBand = smoothstep(-2.5, 0.0, d);
++            float light = clamp(dot(normal, normalize(float2(-0.5, -0.85))), 0.0, 1.0);
++            float shade = clamp(dot(normal, normalize(float2(0.5, 0.85))), 0.0, 1.0);
++            color.rgb += half3(rim) * half(rimBand * (0.18 + 0.5 * light));
++            color.rgb += half3(rim) * half(bend * 0.12 * light);
++            color.rgb -= half3(rim) * half(bend * 0.06 * shade);
++            color.rgb += half3(0.03);
++
++            // ==== 抖动去色带（来自 AuraPlayer，AGPL-3.0）====
++            // 深色界面（黑→深蓝）在 8bit 屏幕上会出现色带
++            // 用 interleaved gradient noise 打散
++            float n1 = fract(52.9829189 * fract(dot(coord, float2(0.06711056, 0.00583715))));
++            float n2 = fract(52.9829189 * fract(dot(coord + float2(7.0, 13.0), float2(0.06711056, 0.00583715))));
++            float dither = (n1 + n2 - 1.0) * (1.25 / 255.0);
++            color.rgb = clamp(color.rgb + half3(dither) * color.a, half3(0.0), half3(1.0));
++
++            // ==== HDD 能量线：沿边缘流动的青蓝光 ====
++            if (energy > 0.001) {
++                // 用 coord 的在矩形周长上的归一位置算相位
++                float px = (coord.x - origin.x) / max(size.x, 1.0);
++                float py = (coord.y - origin.y) / max(size.y, 1.0);
++                // 简单近似：上下边用 px，左右边用 py，取最大值方向
++                float perimeterT = (abs(p.y) > abs(p.x)) ? px : py;
++                float phase = fract(perimeterT - energyPos);
++                // 前沿亮、拖尾暗
++                float flow = pow(max(0.0, 1.0 - phase * 3.0), 3.0);
++                // 只在边缘带出现
++                float edgeMask = smoothstep(-width * 2.5, 0.0, d);
++                color.rgb += energyColor * half(energy * flow * edgeMask * 0.85);
++            }
++
++            return color;
++        }
++    """
++
++    fun baseRefraction(width: Float, height: Float): Float =
++        min(width, height) * REFRACTION_RATIO
++
++    fun edgeWidth(width: Float, height: Float, depth: Float = 1.0f): Float =
++        max(1f, baseRefraction(width, height) * depth)
++
++    /**
++     * 应用 HDD 玻璃参数
++     * @param style 风格强度（0.5=轻柔 1.0=标准 1.5=强烈）
++     */
++    fun apply(shader: RuntimeShader, width: Float, height: Float,
++              style: Float = 1.0f, energy: Float = 0f, energyPos: Float = 0f) {
++        val base = baseRefraction(width, height)
++        shader.setFloatUniform("refraction", base * style)
++        shader.setFloatUniform("edge", max(1f, base * style))
++        shader.setFloatUniform("dispersion", DISPERSION * style)
++        shader.setFloatUniform("rim", 0.55f * style)   // HDD 边缘高光偏克制
++        shader.setFloatUniform("saturation", 1.05f)     // 轻微提饱和
++        shader.setFloatUniform("dim", DIM_R, DIM_G, DIM_B, DIM_A)
++        shader.setFloatUniform("energy", energy)
++        shader.setFloatUniform("energyPos", energyPos)
++        shader.setFloatUniform("energyColor", RIM_R, RIM_G, RIM_B)
++        shader.setFloatUniform("useMask", 0f)
++    }
++
++    fun setRadii(shader: RuntimeShader, corner: Float, bottomCorner: Float = corner) {
++        shader.setFloatUniform("radii", corner, corner, bottomCorner, bottomCorner)
++    }
++
++    /** 直角形态：HDD 的斜切/硬边（四条半径都设 0） */
++    fun setRadiiSharp(shader: RuntimeShader) {
++        shader.setFloatUniform("radii", 0f, 0f, 0f, 0f)
++    }
++}

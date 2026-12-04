@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 页面标题 -->
+    <string name="hdd_center_title">HDD 定制中心</string>
+    <string name="hdd_center_summary">绝区零 · H.D.D. 终端</string>
+
+    <!-- 卡片1：Fairy -->
+    <string name="hdd_cat_fairy">Fairy 助手</string>
+    <string name="hdd_fairy_title">Fairy 设置</string>
+    <string name="hdd_fairy_summary">语音 · 模型 · 思考开关</string>
+    <string name="hdd_fairy_thinking_title">思考过程显示</string>
+    <string name="hdd_fairy_thinking_summary">回复前显示思考内容</string>
+
+    <!-- 卡片2：推送 -->
+    <string name="hdd_cat_push">系统推送</string>
+    <string name="hdd_push_title">HDD 推送服务</string>
+    <string name="hdd_push_summary">自建系统级推送，不依赖 Google</string>
+    <string name="hdd_push_doc_title">接入规范</string>
+    <string name="hdd_push_doc_summary">如何让你的 App 接入 HDD 推送</string>
+
+    <!-- 卡片3：SIM 遮蔽 -->
+    <string name="hdd_cat_simshield">SIM 遮蔽</string>
+    <string name="hdd_simshield_title">启用 SIM 遮蔽</string>
+    <string name="hdd_simshield_summary">对指定 App 返回假运营商信息</string>
+    <string name="hdd_simshield_targets_title">目标包名</string>
+    <string name="hdd_simshield_targets_summary">逗号分隔</string>
+    <string name="hdd_simshield_mccmnc_title">假 MCC+MNC</string>
+    <string name="hdd_simshield_mccmnc_summary">默认 310260</string>
+
+    <!-- 卡片4：遥测 -->
+    <string name="hdd_cat_telemetry">遥测与备份</string>
+    <string name="hdd_telemetry_title">遥测上传</string>
+    <string name="hdd_telemetry_summary">日志与对话同步到 NAS</string>
+    <string name="hdd_backup_title">每日备份</string>
+    <string name="hdd_backup_summary">零点自动备份到 NAS</string>
+
+    <!-- 卡片5：关于 -->
+    <string name="hdd_cat_about">关于</string>
+    <string name="hdd_version_title">HDD 版本</string>
+    <string name="hdd_version_summary">H.D.D. Terminal</string>
+    <string name="hdd_dev_title">开发者模式</string>
+    <string name="hdd_dev_summary">未解锁时点击无效</string>
+</resources>

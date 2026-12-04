@@ -1,0 +1,893 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] Fairy-UI重做-配色与组件应用
+
+Fairy UI 重做第二部分：配色统一 + 组件应用（832 行）
+
+【配色统一到 zzzui 官方】
+
+| 常量 | 旧值 | 新值 | 说明 |
+|---|---|---|---|
+| BG | #070B10 | **#000000** | 纯黑（用户说「HDD 主体是黑色」）|
+| PANEL | #0E1620 | #0A0A0A | 面板 |
+| LINE | #1E3A4C | #1A1A1A | 分隔线 |
+| CYAN | #2060A0 | **#98EFF0** | 冰属性色 |
+| BLUE | #003070 | **#2EB6FF** | 电属性色 |
+| LIME | #E0E0E0 | #E0E0E0 | 主文字（不变）|
+| GREY | #7A8AA0 | #666666 | 弱文字 |
+| GREY2 | #8A9AB0 | #999999 | 次文字 |
+| **ACCENT** | （无）| **#008BFF** | ZZZ 蓝，新增主强调色 |
+| PANEL2 | （无）| #141414 | 次级面板，新增 |
+
+新增五属性色预留：
+  ATTR_ETHER    #FE427E  以太粉
+  ATTR_FIRE     #FF5522  火
+  ATTR_PHYSICAL #F0D12A  物理黄
+
+【组件应用两处】
+① 主按钮「▶ 开 始 监 听」
+   旧：纯色块 GradientDrawable
+   新：HddVisual.buttonBorder(ZZZ_BLUE, 10dp)
+      = 外黑 + 中蓝 + 内反光的三层边框
+
+② 对话流面板
+   旧：圆角 3dp 的简单面板
+   新：HddVisual.rigidSoftPanel()（三边圆角14dp + 右上斜切6dp）
+      + 棋盘格底纹（foreground Drawable 用 BitmapShader）
+
+【编译踩坑】
+第一次编译失败：
+  kotlin/com/hdd/fairy/MainActivity.kt:166:29: error: unresolved reference 'Paint'
+  原因：MainActivity 的 import 列表里没有 android.graphics.Paint
+  修法：改成全限定名 android.graphics.Paint()
+  （不改 import 是为了避免和其他类的 Paint 冲突风险）
+
+【编译结果】
+  aapt 资源处理    ✓
+  javac           ✓
+  kotlinc         ✓
+  D8 classes.dex  2.4M
+  zipalign        ✓
+  签名            ✓
+  → Fairy-v0.55-新UI.apk 239M
+
+【红线】
+  · 配色只能用 zzzui 官方值，不能自己调
+  · 棋盘格 Bitmap 每次新建（6×6 极小，别做缓存增加复杂度）
+  · 三层边框的 LayerDrawable inset 顺序不能乱（外→中→内）
+  · 刚柔并济的斜切只在右上角，其余三边必须是圆角
+
+--- /dev/null
++++ b/packages/apps/Fairy/src/com/hdd/fairy/MainActivity.kt
+@@ -0,0 +1,832 @@
++package com.hdd.fairy
++
++import android.Manifest
++import android.app.Activity
++import android.app.AlertDialog
++import android.content.Context
++import android.content.pm.PackageManager
++import android.graphics.Color
++import android.graphics.drawable.GradientDrawable
++import android.os.Bundle
++import android.view.Gravity
++import android.view.View
++import android.widget.Button
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import android.widget.Toast
++
++/** 一条历史记录 */
++data class ChatLine(val who: String, val text: String, val ok: Boolean)
++
++class MainActivity : Activity() {
++    /** 页面栈：main = 主界面，其它 = 子页（日志/设置/历史） */
++    private var currentPage = "main"
++    // HDD 配色
++    // ===== 配色（zzzui 官方，2026-12-03 统一）=====
++    private val BG = Color.parseColor("#000000")        // 纯黑（HDD 主体）
++    private val PANEL = Color.parseColor("#0A0A0A")     // 面板
++    private val PANEL2 = Color.parseColor("#141414")    // 次级面板
++    private val LINE = Color.parseColor("#1A1A1A")      // 分隔线
++    private val ACCENT = Color.parseColor("#008BFF")    // ZZZ 蓝（主强调）
++    private val CYAN = Color.parseColor("#98EFF0")      // 冰属性色（次强调）
++    private val BLUE = Color.parseColor("#2EB6FF")      // 电属性色
++    private val LIME = Color.parseColor("#E0E0E0")      // 主文字
++    private val GREY = Color.parseColor("#666666")      // 弱文字
++    private val GREY2 = Color.parseColor("#999999")     // 次文字
++    // 五属性色（预留）
++    private val ATTR_ETHER = Color.parseColor("#FE427E")
++    private val ATTR_FIRE = Color.parseColor("#FF5522")
++    private val ATTR_PHYSICAL = Color.parseColor("#F0D12A")
++
++    private lateinit var status: TextView
++    private lateinit var toggle: Button
++    private lateinit var lastCmd: TextView
++    private var liveBox: LinearLayout? = null   // 主界面实时对话流（最近 N 条）
++    private var voice: FairyVoice? = null
++    /** 监听状态（不能用 engine==null 判断：模型常驻后 engine 一直非空） */
++    @Volatile private var listening = false
++    /** 开关监听时的语音：默认只在首次播放（之后静默，避免测试时反复呱呱叫） */
++    private var toggleVoicePlayed = false
++    private var historyBox: LinearLayout? = null   // 仅历史页存在，主界面为 null
++    private var eyeView: ImageViewEye? = null
++    private var engine: VoiceEngine? = null
++    private var executor: Executor? = null
++    private val history = ArrayList<ChatLine>()
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        Log.init(this)
++        Log.i("APP", "onCreate SDK=${android.os.Build.VERSION.SDK_INT}")
++        HistoryStore.init(this)
++        ApiConfig.seedDefaults(this)
++        AgentRouter.load(this)
++        voice = FairyVoice(this)
++        executor = Executor(this)
++        buildMain()
++        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
++    }
++
++    // ===================== 主界面（按设计稿 v1）=====================
++    private fun buildMain() {
++        currentPage = "main"
++        val root = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setBackgroundColor(BG)
++            setPadding(0, 0, 0, dp(14))
++        }
++
++        // ① 通栏横幅：委托数 = 真实通知栏未读数（读系统通知）
++        val notifCount = runCatching {
++            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
++            nm.activeNotifications.size
++        }.getOrDefault(0)
++        root.addView(buildBanner("H.D.D. SYSTEM", "委托 ${"%02d".format(notifCount)}"))
++
++        // ② 状态栏行：眼徽(可点=唤醒) + 真实时间 + 真实电量（每秒刷新=与系统联动）
++        val sbRow = LinearLayout(this).apply {
++            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
++            setPadding(dp(14), dp(6), dp(14), dp(4))
++        }
++        val sbEye = ImageViewEye(this).apply {
++            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)); mood = "idle"
++            setOnClickListener { manualWakeOrStart() }
++        }
++        sbRow.addView(sbEye)
++        val clockTv = TextView(this).apply {
++            setTextColor(LIME); textSize = 13f
++            typeface = android.graphics.Typeface.MONOSPACE
++            setPadding(dp(8), 0, 0, 0)
++        }
++        sbRow.addView(clockTv)
++        sbRow.addView(LinearLayout(this).apply { layoutParams = LinearLayout.LayoutParams(0, 0, 1f) })
++        val battTv = TextView(this).apply {
++            setTextColor(GREY2); textSize = 12f
++            typeface = android.graphics.Typeface.MONOSPACE
++        }
++        sbRow.addView(battTv)
++        root.addView(sbRow)
++
++        // 每秒刷新时间/电量（与系统联动，像老版小米锁屏时钟）
++        val tick = object : Runnable {
++            override fun run() {
++                if (currentPage != "main") return
++                clockTv.text = java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA)
++                    .format(java.util.Date())
++                runCatching {
++                    val bm = getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
++                    val lvl = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
++                    battTv.text = "$lvl%"
++                }
++                clockTv.postDelayed(this, 1000)
++            }
++        }
++        clockTv.post(tick)
++
++        // ③ 主视觉区：大眼徽 + 状态文字（占剩余空间，居中）
++        val hero = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
++            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
++        }
++        val bigEye = ImageViewEye(this).apply {
++            layoutParams = LinearLayout.LayoutParams(dp(150), dp(150)); mood = "idle"
++        }
++        eyeView = bigEye
++        hero.addView(bigEye)
++        status = TextView(this).apply {
++            text = "待机中 · 说「fairy」唤醒"
++            setTextColor(GREY2); textSize = 13f; gravity = Gravity.CENTER
++            typeface = android.graphics.Typeface.MONOSPACE
++            setPadding(0, dp(16), 0, dp(2))
++        }
++        hero.addView(status)
++        hero.addView(TextView(this).apply {
++            text = "LOCAL · OFFLINE · 0 API"
++            setTextColor(GREY); textSize = 10f; gravity = Gravity.CENTER
++            typeface = android.graphics.Typeface.MONOSPACE
++        })
++        root.addView(hero)
++
++        // ④ 实时对话流：你说一句立刻出现在这里（不用再去历史页翻）
++        val liveWrap = android.widget.FrameLayout(this).apply {
++            // 刚柔并济：三边圆角 14dp + 右上斜切 6dp
++            background = HddVisual.rigidSoftPanel(
++                fill = Color.parseColor("#00000000"),
++                stroke = HddVisual.LINE,
++                radiusDp = 14f,
++                cutDp = 6f,
++                density = resources.displayMetrics.density
++            )
++            layoutParams = LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, dp(148)
++            ).apply { setMargins(dp(16), 0, dp(16), dp(10)) }
++        }
++        // 棋盘格底纹（zzzui 电视噪点）
++        liveWrap.foreground = object : android.graphics.drawable.Drawable() {
++            private val p = android.graphics.Paint().apply { shader = HddVisual.chessboard() }
++            override fun draw(c: android.graphics.Canvas) { c.drawRect(bounds, p) }
++            override fun setAlpha(a: Int) {}
++            override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
++            @Deprecated("Deprecated in Java")
++            override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
++        }
++        val liveScroll = ScrollView(this).apply {
++            isVerticalScrollBarEnabled = false
++            setPadding(dp(12), dp(8), dp(12), dp(8))
++        }
++        liveBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
++        liveScroll.addView(liveBox)
++        liveWrap.addView(liveScroll)
++        root.addView(liveWrap)
++        // 开屏：有历史就放最近 4 条，没历史才放占位提示
++        val recent = history.takeLast(4)
++        if (recent.isEmpty()) {
++            lastCmd = TextView(this).apply {
++                text = "还没有对话。喊一声「fairy」试试。"
++                setTextColor(GREY); textSize = 12f
++                typeface = android.graphics.Typeface.MONOSPACE
++                tag = "placeholder"
++            }
++            liveBox!!.addView(lastCmd)
++        } else {
++            for (line in recent) appendLive(line.who, line.text, line.ok)
++        }
++
++        // ⑤ 操作区：主按钮（斜切）+ 三按钮
++        toggle = Button(this).apply {
++            text = "▶  开 始 监 听"; textSize = 15f
++            typeface = android.graphics.Typeface.MONOSPACE
++            setTextColor(Color.parseColor("#000000"))
++            // zzzui 三层边框（外黑+中蓝+内反光）
++            background = HddVisual.buttonBorder(HddVisual.ZZZ_BLUE, dp(10).toFloat())
++            isAllCaps = false
++            setOnClickListener {
++                // 用独立状态位判断（模型常驻后 engine 一直非空，不能拿它当开关依据）
++                if (!listening) {
++                    // 只在首次开监听时播提示音，之后静默（用户反馈：测试时反复呱呱叫很烦）
++                    if (!toggleVoicePlayed) { toggleVoicePlayed = true; voice?.play("input") }
++                    startListening()
++                } else stopListening()
++            }
++        }
++        root.addView(toggle, LinearLayout.LayoutParams(
++            LinearLayout.LayoutParams.MATCH_PARENT, dp(50)
++        ).apply { setMargins(dp(16), 0, dp(16), 0) })
++
++        val row = LinearLayout(this).apply {
++            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
++            setPadding(dp(16), dp(10), dp(16), 0)
++        }
++        row.addView(smallBtn("历史") { showHistory() }, LinearLayout.LayoutParams(0, dp(42), 1f))
++        row.addView(smallBtn("设置") { showSettings() }, LinearLayout.LayoutParams(0, dp(42), 1f))
++        row.addView(smallBtn("横幅") {
++            currentPage = "banner"
++            BannerPreview(this) { currentPage = "main"; buildMain() }.show()
++        }, LinearLayout.LayoutParams(0, dp(42), 1f))
++        row.addView(smallBtn("日志") { showLog() }, LinearLayout.LayoutParams(0, dp(42), 1f))
++        root.addView(row)
++
++        setContentView(root)
++    }
++
++    /** 通栏横幅：左 5dp 蓝条 + 标题 + 右侧斜切收尾 */
++    private fun buildBanner(title: String, right: String): View {
++        val w = LinearLayout(this).apply {
++            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
++            setBackgroundColor(BG); setPadding(dp(14), 0, dp(60), 0)
++            layoutParams = LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, dp(26))
++        }
++        // 左侧蓝条
++        w.addView(View(this).apply {
++            layoutParams = LinearLayout.LayoutParams(dp(5), dp(26))
++            setBackgroundColor(BLUE)
++        })
++        w.addView(TextView(this).apply {
++            text = title; setTextColor(LIME); textSize = 11f
++            typeface = android.graphics.Typeface.MONOSPACE
++            setPadding(dp(8), 0, dp(8), 0)
++        })
++        w.addView(View(this).apply {
++            layoutParams = LinearLayout.LayoutParams(dp(1), dp(12))
++            setBackgroundColor(0x4D2060A0.toInt())
++        })
++        w.addView(TextView(this).apply {
++            text = right; setTextColor(GREY2); textSize = 10f
++            typeface = android.graphics.Typeface.MONOSPACE
++            setPadding(dp(8), 0, 0, 0)
++        })
++        // 右侧斜切块（用 FrameLayout 叠加一个梯形）
++        val frame = android.widget.FrameLayout(this).apply {
++            layoutParams = LinearLayout.LayoutParams(0, dp(26), 0f)
++        }
++        val wrap = android.widget.FrameLayout(this).apply {
++            layoutParams = LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, dp(26))
++            setBackgroundColor(BG)
++        }
++        wrap.addView(w)
++        // 右端斜切块
++        val notch = View(this).apply {
++            background = GradientDrawable().apply { setColor(BLUE) }
++            layoutParams = android.widget.FrameLayout.LayoutParams(dp(34), dp(26)).apply {
++                gravity = Gravity.END or Gravity.CENTER_VERTICAL
++            }
++        }
++        // 用 clipPath 做斜切：简单做法是画一个平行四边形 View
++        wrap.addView(object : View(this) {
++            override fun onDraw(c: android.graphics.Canvas) {
++                val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = BLUE }
++                val path = android.graphics.Path().apply {
++                    moveTo(width * 0.3f, 0f); lineTo(width.toFloat(), 0f)
++                    lineTo(width.toFloat(), height.toFloat()); lineTo(0f, height.toFloat()); close()
++                }
++                c.drawPath(path, p)
++            }
++        }, android.widget.FrameLayout.LayoutParams(dp(34), dp(26)).apply {
++            gravity = Gravity.END or Gravity.CENTER_VERTICAL
++        })
++        return wrap
++    }
++
++    /** 状态栏眼徽点击：没监听就开始，监听中就手动触发唤醒 */
++    private fun manualWakeOrStart() {
++        if (engine == null) startListening() else engine?.manualWake = true
++    }
++
++    /** 往主界面对话流追加一条（保留最近 6 条），并滚到底 */
++    private fun appendLive(who: String, text: String, ok: Boolean) {
++        val box = liveBox ?: return
++        // 移除「还没有对话」占位（用 tag 识别）
++        if (box.childCount > 0 && box.getChildAt(0).tag == "placeholder") box.removeViewAt(0)
++        val isYou = who.startsWith("你")
++        val tv = TextView(this).apply {
++            this.text = (if (isYou) "你  " else "FAIRY  ") + text
++            setTextColor(if (isYou) CYAN else if (ok) LIME else GREY)
++            textSize = 12f
++            typeface = android.graphics.Typeface.MONOSPACE
++            setPadding(dp(8), dp(5), dp(8), dp(5))
++            background = GradientDrawable().apply {
++                cornerRadius = dp(2).toFloat()
++                setColor(if (isYou) 0xFF111A26.toInt() else 0xFF0E1720.toInt())
++                setStroke(dp(1), if (isYou) 0xFF003070.toInt() else if (ok) BLUE else LINE)
++            }
++            layoutParams = LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
++            ).apply { setMargins(0, dp(3), 0, dp(3)) }
++        }
++        box.addView(tv)
++        while (box.childCount > 6) box.removeViewAt(0)
++        (box.parent as? ScrollView)?.post { (box.parent as ScrollView).fullScroll(ScrollView.FOCUS_DOWN) }
++    }
++
++    private fun divider(): View = View(this).apply {
++        setBackgroundColor(LINE); layoutParams = LinearLayout.LayoutParams(
++            LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
++    }
++
++    private fun smallBtn(text: String, onClick: () -> Unit): Button = Button(this).apply {
++        this.text = text; textSize = 11f
++        typeface = android.graphics.Typeface.MONOSPACE
++        setTextColor(CYAN)
++        background = GradientDrawable().apply {
++            cornerRadius = dp(2).toFloat()
++            setColor(PANEL)
++            setStroke(dp(1), LINE)
++        }
++        setOnClickListener { onClick() }
++    }
++
++    // ===================== 引擎设置页 =====================
++    private fun showSettings() {
++        currentPage = "settings"
++        val prefs = getSharedPreferences("fairy", MODE_PRIVATE)
++        val sc = ScrollView(this).apply { setBackgroundColor(BG) }
++        val wrap = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setBackgroundColor(BG); setPadding(dp(12), dp(12), dp(12), dp(24))
++        }
++        sc.addView(wrap)
++
++        val bar = LinearLayout(this).apply {
++            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
++        }
++        bar.addView(smallBtn("← 返回") { buildMain() }, LinearLayout.LayoutParams(0, dp(40), 1f))
++        wrap.addView(bar)
++        wrap.addView(divider())
++
++        // ========== 分组 1：识别引擎 ==========
++        wrap.addView(groupTitle("识别引擎"))
++        val eng = prefs.getString("asr_engine", "sv") ?: "sv"
++        wrap.addView(settingRow("ASR 模型",
++            if (eng == "sv") "SenseVoice 229MB · 准（DSH 同款）" else "CTC 21MB · 轻快") {
++            prefs.edit().putString("asr_engine", if (eng == "sv") "ctc" else "sv").apply()
++            Log.i("APP", "切换识别引擎 → ${if (eng == "sv") "ctc" else "sv"}")
++            showSettings()
++        })
++
++        // ========== 分组 2：唤醒 ==========
++        wrap.addView(groupTitle("唤醒"))
++        wrap.addView(settingRow("思考模式",
++            if (ApiConfig.thinkingOn(this)) "已开启 · 显示思考过程（也可以说「关闭思考」）"
++            else "已关闭 · 直接给结论（也可以说「开启思考」）") {
++            val on = !ApiConfig.thinkingOn(this)
++            ApiConfig.setThinking(this, on)
++            Toast.makeText(this, if (on) "思考已开启" else "思考已关闭", Toast.LENGTH_SHORT).show()
++            showSettings()
++        })
++        wrap.addView(settingRow("唤醒词", "菲尔 / 你好菲尔 / fairy") {
++            android.widget.Toast.makeText(this@MainActivity,
++                "完整说「菲尔」更容易唤醒（中文音素比英文准）。\n" +
++                "在 assets/models/keywords.txt 里可改，支持多个谐音变体。",
++                android.widget.Toast.LENGTH_LONG).show()
++        })
++        wrap.addView(settingRow("VAD 断句", "自适应 · 说完自动停（不再傻等700ms）") {
++            android.widget.Toast.makeText(this@MainActivity,
++                "噪声地板自适应 + 300ms 预卷 + 长句容忍停顿。\n" +
++                "唤醒后 3 秒没开口会自动退出。",
++                android.widget.Toast.LENGTH_LONG).show()
++        })
++
++        // ========== 分组 3：云端 API（可选） ==========
++        wrap.addView(groupTitle("云端 API（可选）"))
++        val cfg = ApiConfig.isConfigured(this)
++        wrap.addView(settingRow("服务商",
++            if (cfg) "已配置 · ${ApiConfig.model(this)}" else "未配置（点此添加）") {
++            showApiDialog()
++        })
++        if (cfg) {
++            wrap.addView(settingRow("测试连接", "点这里发一条试试") {
++                android.widget.Toast.makeText(this@MainActivity, "测试中…", android.widget.Toast.LENGTH_SHORT).show()
++                Thread {
++                    val r = ApiConfig.test(this)
++                    runOnUiThread {
++                        // 成功用弹窗看全文，失败只弹一行短提示（Toast 装不下长句）
++                        if (r.length <= 16 && (r.contains("限速") || r.contains("超时") ||
++                                r.contains("余额") || r.contains("Key") || r.contains("出错") ||
++                                r.contains("连不上") || r.contains("未配置") || r.contains("无响应") ||
++                                r.contains("地址"))) {
++                            android.widget.Toast.makeText(this@MainActivity, r, android.widget.Toast.LENGTH_SHORT).show()
++                        } else {
++                            android.app.AlertDialog.Builder(this@MainActivity)
++                                .setTitle("连接成功")
++                                .setMessage(r)
++                                .setPositiveButton("好", null)
++                                .show()
++                        }
++                    }
++                }.start()
++            })
++            wrap.addView(settingRow("清除配置", "恢复为纯离线") {
++                ApiConfig.save(this, ApiConfig.DEFAULT_BASE, "", ApiConfig.DEFAULT_MODEL)
++                showSettings()
++            })
++        }
++        wrap.addView(TextView(this).apply {
++            text = "红线：不配置也能用。快捷指令（音量/亮度/闹钟/提醒/手电筒/打开应用）永远走本地，零网络。"
++            setTextColor(GREY); textSize = 10f; typeface = android.graphics.Typeface.MONOSPACE
++            setPadding(dp(4), dp(2), dp(4), dp(8))
++        })
++
++        // ========== 分组 4：其他 ==========
++        wrap.addView(groupTitle("其他"))
++        wrap.addView(settingRow("权限状态", "普通应用权限（系统级设置受限）") {
++            android.widget.Toast.makeText(this@MainActivity,
++                "亮度等系统级设置需系统签名。\n" +
++                "调试替代：adb shell pm grant com.hdd.fairy android.permission.WRITE_SECURE_SETTINGS",
++                android.widget.Toast.LENGTH_LONG).show()
++        })
++        wrap.addView(settingRow("亮度诊断",
++            "点这里看系统当前亮度值，并试设 50%") {
++            val info = executor?.brightnessInfo() ?: "无"
++            executor?.run(RuleEngine.Command("set_brightness", "50"))
++            android.widget.Toast.makeText(this@MainActivity,
++                "$info\n已设为50%，再看一次诊断对比", android.widget.Toast.LENGTH_LONG).show()
++            Log.i("APP", "亮度诊断：$info")
++            showSettings()
++        })
++        wrap.addView(settingRow("运行日志", "查看 / 清空") {
++            showLog()
++        })
++        wrap.addView(settingRow("历史记录", "共 ${HistoryStore.count()} 条") {
++            android.app.AlertDialog.Builder(this)
++                .setTitle("清空历史")
++                .setMessage("确定清空全部 ${HistoryStore.count()} 条历史记录？此操作不可恢复。")
++                .setPositiveButton("清空") { _, _ ->
++                    HistoryStore.clear(); history.clear(); buildMain()
++                }
++                .setNegativeButton("取消", null).show()
++        })
++        wrap.addView(settingRow("关于", "Fairy · H.D.D. 系统助手") {
++            android.widget.Toast.makeText(this@MainActivity,
++                "包名 com.hdd.fairy\n" +
++                "纯离线优先 · 云端可选\n" +
++                "唤醒 sherpa-onnx KWS · 识别 SenseVoice\n" +
++                "目标机 MIX 2S (polaris) · LineageOS 22.2", android.widget.Toast.LENGTH_LONG).show()
++        })
++
++        setContentView(sc)
++    }
++
++    /** 分组标题 */
++    private fun groupTitle(t: String): View = TextView(this).apply {
++        text = t; setTextColor(CYAN); textSize = 12f
++        typeface = android.graphics.Typeface.MONOSPACE
++        setPadding(dp(4), dp(18), dp(4), dp(2))
++    }
++
++    /** API 配置对话框：Base URL / API Key / Model */
++    private fun showApiDialog() {
++        val box = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(16), dp(8), dp(16), dp(8))
++        }
++        fun field(label: String, cur: String, hint: String): android.widget.EditText {
++            box.addView(TextView(this).apply {
++                text = label; setTextColor(CYAN); textSize = 11f
++                typeface = android.graphics.Typeface.MONOSPACE
++                setPadding(0, dp(8), 0, dp(2))
++            })
++            return android.widget.EditText(this).apply {
++                setText(cur); setHint(hint); textSize = 12f
++                typeface = android.graphics.Typeface.MONOSPACE
++                setTextColor(LIME); setHintTextColor(GREY)
++                box.addView(this)
++            }
++        }
++        val eBase = field("Base URL", ApiConfig.base(this), "https://api.openai.com/v1")
++        val eKey = field("API Key", ApiConfig.key(this), "粘贴你的 key")
++        // 协议选择（OpenAI / Anthropic）
++        box.addView(TextView(this).apply {
++            text = "协议"; setTextColor(GREY); textSize = 10f
++            typeface = android.graphics.Typeface.MONOSPACE
++            setPadding(0, dp(8), 0, dp(2))
++        })
++        val protoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
++        var chosen = ApiConfig.proto(this)
++        val btnOpenAI = smallBtn("OpenAI 兼容") { chosen = ApiConfig.PROTO_OPENAI }
++        val btnClaude = smallBtn("Anthropic") { chosen = ApiConfig.PROTO_ANTHROPIC }
++        protoRow.addView(btnOpenAI, LinearLayout.LayoutParams(0, dp(38), 1f))
++        protoRow.addView(btnClaude, LinearLayout.LayoutParams(0, dp(38), 1f))
++        box.addView(protoRow)
++        // 模型（可手填 + 自动拉取）
++        val eModel = field("Model", ApiConfig.model(this), "点下面「拉取模型列表」或手填")
++        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
++        box.addView(smallBtn("⟳ 拉取模型列表") {
++            Thread {
++                val models = ApiConfig.listModels(this)
++                runOnUiThread {
++                    listBox.removeAllViews()
++                    if (models.isEmpty()) {
++                        listBox.addView(TextView(this).apply {
++                            text = "拉取失败。检查 base/key 或该服务不支持 /models"
++                            setTextColor(Color.parseColor("#FF5D7A")); textSize = 10f
++                            typeface = android.graphics.Typeface.MONOSPACE
++                        })
++                    } else {
++                        for (m in models.take(40)) {
++                            listBox.addView(smallBtn(m) {
++                                eModel.setText(m)
++                            }, LinearLayout.LayoutParams(
++                                LinearLayout.LayoutParams.MATCH_PARENT, dp(34)))
++                        }
++                    }
++                }
++            }.start()
++        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38)))
++        box.addView(listBox)
++        box.addView(TextView(this).apply {
++            text = "免费优先：填免费服务的 base/key 即可\n支持 OpenAI / DeepSeek / 智谱 / Groq / 硅基流动 / Ollama / Claude"
++            setTextColor(GREY); textSize = 9f
++            typeface = android.graphics.Typeface.MONOSPACE
++            setPadding(0, dp(8), 0, 0)
++        })
++
++        android.app.AlertDialog.Builder(this)
++            .setTitle("云端 API 配置")
++            .setView(box)
++            .setPositiveButton("保存") { _, _ ->
++                ApiConfig.save(this, eBase.text.toString(), eKey.text.toString(),
++                    eModel.text.toString(), chosen)
++                Log.i("API", "配置已保存 proto=$chosen base=${eBase.text} model=${eModel.text}")
++                showSettings()
++            }
++            .setNegativeButton("取消", null)
++            .show()
++    }
++
++    private fun settingRow(title: String, value: String, onClick: () -> Unit): View {
++        val v = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(10), dp(12), dp(10), dp(12))
++            background = GradientDrawable().apply {
++                cornerRadius = dp(2).toFloat(); setColor(PANEL); setStroke(dp(1), LINE)
++            }
++            val lp = LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
++            lp.setMargins(0, dp(6), 0, dp(6))
++            layoutParams = lp
++        }
++        v.addView(TextView(this).apply {
++            text = title; setTextColor(GREY); textSize = 10f
++            typeface = android.graphics.Typeface.MONOSPACE
++        })
++        v.addView(TextView(this).apply {
++            text = value; setTextColor(LIME); textSize = 14f
++            setPadding(0, dp(4), 0, 0)
++        })
++        v.setOnClickListener { onClick() }
++        return v
++    }
++
++    // ===================== 历史对话 =====================
++    private fun renderHistory() {
++        val box = historyBox ?: return   // 主界面没有历史容器，跳过
++        historyBox = box
++        box.removeAllViews()
++        if (if (historyAll) HistoryStore.count() == 0 else HistoryStore.countSince(historyDays) == 0) {
++            box.addView(TextView(this).apply {
++                text = "还没有对话。\n点「开始监听」，喊一声「fairy」。"
++                setTextColor(GREY); textSize = 12f
++                setPadding(dp(10), dp(24), dp(10), dp(10))
++                typeface = android.graphics.Typeface.MONOSPACE
++            })
++            return
++        }
++        val src = if (historyAll) HistoryStore.page(0, 500) else HistoryStore.recentDays(historyDays, historyLimit)
++        for (line in src) {
++            val box = LinearLayout(this).apply {
++                orientation = LinearLayout.VERTICAL
++                setPadding(dp(12), dp(8), dp(12), dp(8))
++                background = GradientDrawable().apply {
++                    cornerRadius = dp(2).toFloat()
++                    setColor(if (line.who == "你") PANEL else Color.parseColor("#111A26"))
++                    setStroke(dp(1), if (line.ok) BLUE else LINE)
++                }
++                val lp = LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
++                lp.setMargins(0, dp(4), 0, dp(4))
++                layoutParams = lp
++            }
++            box.addView(TextView(this).apply {
++                text = line.who
++                setTextColor(if (line.who == "你") CYAN else LIME)
++                textSize = 9f; typeface = android.graphics.Typeface.MONOSPACE
++            })
++            box.addView(TextView(this).apply {
++                text = line.text
++                setTextColor(if (line.ok) Color.WHITE else GREY)
++                textSize = 14f
++                setPadding(0, dp(2), 0, 0)
++            })
++            historyBox?.addView(box)
++        }
++        // 滚到底
++        box.post { (box.parent as? ScrollView)?.fullScroll(ScrollView.FOCUS_DOWN) }
++    }
++
++    private var historyLimit = 100      // 历史默认只显示近 100 条
++    private var historyDays = 2         // 且只看近 2 天
++    private var historyAll = false      // false=限流视图 true=全部
++
++    private fun showHistory() {
++        currentPage = "history"
++        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(BG) }
++        // 顶栏：返回 / 时间范围切换 / 清空
++        val bar = LinearLayout(this).apply {
++            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
++            setPadding(dp(10), dp(10), dp(10), dp(6))
++        }
++        bar.addView(smallBtn("← 返回") { buildMain() }, LinearLayout.LayoutParams(0, dp(40), 1f))
++        bar.addView(smallBtn(if (historyAll) "近2天" else "全部") {
++            historyAll = !historyAll; showHistory()
++        }, LinearLayout.LayoutParams(0, dp(40), 1f))
++        bar.addView(smallBtn("清空") {
++            AlertDialog.Builder(this)
++                .setMessage("确定清空全部 ${HistoryStore.count()} 条历史？")
++                .setPositiveButton("清空") { _, _ -> HistoryStore.clear(); history.clear(); showHistory() }
++                .setNegativeButton("取消", null).show()
++        }, LinearLayout.LayoutParams(0, dp(40), 1f))
++        wrap.addView(bar)
++        wrap.addView(TextView(this).apply {
++            val shown = if (historyAll) HistoryStore.count() else HistoryStore.countSince(historyDays)
++            text = if (historyAll) "全部 $shown 条" else "近 $historyDays 天 · $shown 条（共 ${HistoryStore.count()}）"
++            setTextColor(GREY2); textSize = 11f; setPadding(dp(12), 0, dp(12), dp(6))
++            typeface = android.graphics.Typeface.MONOSPACE
++        })
++        val sc = ScrollView(this)
++        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), 0, dp(8), dp(12)) }
++        historyBox = box
++        renderHistory()
++        sc.addView(box)
++        wrap.addView(sc, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
++        setContentView(wrap)
++    }
++
++    // ===================== 日志页（带返回） =====================
++    private fun showLog() {
++        currentPage = "log"
++        val wrap = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setBackgroundColor(BG); setPadding(dp(12), dp(12), dp(12), dp(12))
++        }
++        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
++        bar.addView(smallBtn("← 返回") { buildMain() },
++            LinearLayout.LayoutParams(0, dp(40), 1f))
++        bar.addView(smallBtn("清空") { Log.clear(); showLog() },
++            LinearLayout.LayoutParams(0, dp(40), 1f))
++        wrap.addView(bar)
++        wrap.addView(divider())
++
++        val sc = ScrollView(this)
++        sc.addView(TextView(this).apply {
++            text = Log.readAll()
++            setTextColor(CYAN); textSize = 10f
++            typeface = android.graphics.Typeface.MONOSPACE
++            setPadding(dp(6), dp(8), dp(6), dp(8))
++        })
++        wrap.addView(sc, LinearLayout.LayoutParams(
++            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
++        setContentView(wrap)
++    }
++
++    // ===================== 引擎 =====================
++    private fun startListening() {
++        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
++            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return
++        }
++        listening = true
++        toggle.text = "■ 停止监听"
++        val ex = executor!!
++        val reuse = VoiceEngineHolder.instance
++        engine = if (reuse != null) reuse.also { it.restart() } else VoiceEngine(this,
++            onState = { s -> runOnUiThread {
++                status.text = s
++                eyeView?.mood = when {
++                    s.contains("唤醒") || s.contains("识别") -> "thinking"
++                    s.contains("监听中") || s.contains("接着说") -> "listening"
++                    else -> "idle"
++                }
++            } },
++            onText = { t ->
++                runOnUiThread {
++                    // 复合指令：拆成多条逐条执行（日志证据：旧版只执行前半句，后半句静默丢失）
++                    val cmds = RuleEngine.routeAll(t)
++                    val res: String? = if (cmds.isNotEmpty()) {
++                        val results = cmds.map { c -> runCatching { ex.run(c) }.getOrElse { "失败：${it.message?.take(30)}" } }
++                        val r = results.joinToString("；")
++                        history.add(ChatLine("你", t, true))
++                        history.add(ChatLine("FAIRY", r, true))
++                        appendLive("你", t, true)
++                        appendLive("FAIRY", r, true)
++                        HistoryStore.add("you", t, "ok")
++                        HistoryStore.add("fairy", r, "ok")
++                        voice?.playGroup(if (cmds.size > 1) "task-start" else "success")
++                        status.text = if (cmds.size > 1) "● 执行成功（${cmds.size} 条）" else "● 执行成功"
++                        Log.i("EXEC", "复合指令 ${cmds.size} 条: ${cmds.joinToString { it.action }} → $r")
++                        ex.speak(r)
++                        r
++                    } else {
++                        // 正则没命中：先看场景路由，再看云端 API（可选增强）
++                        val agent = AgentRouter.route(t)
++                        Log.i("AGENT", AgentRouter.explain(t) + " → " + (agent?.id ?: "无匹配"))
++                        if (ApiConfig.isConfigured(this@MainActivity)) {
++                            status.text = "● 询问云端…"
++                            eyeView?.mood = "thinking"
++                            history.add(ChatLine("你", t, true))
++                            appendLive("你", t, true)
++                            HistoryStore.add("you", t, "cloud")
++                            Thread {
++                                val rep = ApiConfig.chatFull(this@MainActivity, t)
++                                runOnUiThread {
++                                    val msg = rep?.content ?: "云端无响应。主人，这句我记下了。"
++                                    val think = rep?.reasoning.orEmpty()
++                                    if (think.isNotEmpty()) {
++                                        Log.i("THINK", think)
++                                        appendLive("思考", think, false)   // 思考过程进实时流（灰色小字）
++                                    }
++                                    history.add(ChatLine("FAIRY", msg, true))
++                                    HistoryStore.add("fairy", msg, "cloud")
++                                    appendLive("FAIRY", msg, true)
++                                    status.text = "● 云端回复"
++                                    // TTS 播报期间静音麦克风，防自己唤醒自己（日志实证：Fairy 说完被听回去又唤醒）
++                                    engine?.muteFor(msg.length * 120L + 800L)
++                                    ex.speak(msg)
++                                    eyeView?.mood = "comforting"
++                                    eyeView?.postDelayed({ eyeView?.mood = "idle" }, 1600)
++                                }
++                            }.start()
++                            null
++                        } else {
++                            val msg = if (agent != null) {
++                                "检测到「${agent.name}」意图，但参数没解析出来。→ 设置里可配云端 API 补足。"
++                            } else {
++                                "这句要联网。→ 点「设置」配云端 API"
++                            }
++                            val state = if (agent != null) "err" else "cloud"
++                            history.add(ChatLine("你", t, true))
++                            history.add(ChatLine("FAIRY", msg, false))
++                            appendLive("你", t, true)
++                            appendLive("FAIRY", msg, false)
++                            HistoryStore.add("you", t, "ok")
++                            HistoryStore.add("fairy", msg, state)
++                            status.text = if (agent != null) "● 意图已识别·待补参数" else "● 未匹配本地指令"
++                            voice?.play(if (agent != null) "context-warning" else "error")
++                            msg
++                        }
++                    }
++                    if (res != null) {
++                        eyeView?.mood = "comforting"
++                        appendLive("FAIRY", res, true)
++                        eyeView?.postDelayed({ eyeView?.mood = "idle" }, 1600)
++                    }
++                }
++            }).also { it.start() }
++        // 模型常驻：engine 实例存到全局，下次开关监听直接复用（不重载 ASR 3.6s）
++        VoiceEngineHolder.instance = engine
++    }
++
++    private fun stopListening() {
++        // 不销毁 engine：模型常驻，下次开监听秒起（之前每次重载 ASR 3.6s + KWS 2.1s）
++        engine?.stop()
++        listening = false
++        toggle.text = "▶ 开始监听"
++        status.text = "● 待机"
++    }
++
++    /**
++     * 侧滑/返回键：在子页时回主界面，在主界面时才退出。
++     * 这样符合用户「侧滑 = 应用内返回」的直觉。
++     */
++    @Suppress("DEPRECATION")
++    override fun onBackPressed() {
++        if (currentPage != "main") {
++            buildMain()
++        } else {
++            super.onBackPressed()
++        }
++    }
++
++    override fun onDestroy() {
++        runCatching { engine?.stop() }
++        runCatching { engine?.dispose() }
++        runCatching { voice?.playGroup("goodbye") }
++        runCatching { engine?.dispose() }
++        engine?.stop(); executor?.release()
++        super.onDestroy()
++    }
++
++    override fun onRequestPermissionsResult(code: Int, perms: Array<String>, results: IntArray) {
++        if (code == 1) {
++            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
++                status.text = "● 麦克风已就绪"
++                Log.i("APP", "麦克风权限已授予")
++            } else {
++                status.text = "● 没有麦克风权限"
++                Log.e("APP", "麦克风权限被拒")
++            }
++        }
++    }
++
++    private fun dp(v: Int) = (resources.displayMetrics.density * v).toInt()
++}

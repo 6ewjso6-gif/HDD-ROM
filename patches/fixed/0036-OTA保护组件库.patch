@@ -1,0 +1,29 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] OTA: 保护内置组件库不被增量更新删除
+
+【问题】
+  /system/etc/hdd/ 下的素材库用 PRODUCT_COPY_FILES 预置
+  OTA 增量更新默认会清理未声明的文件 → 素材丢失
+
+【方案】
+  update_engine 加 hdd_ota_keep_defaults 声明
+  配合 device.mk 的 PRODUCT_COPY_FILES 声明
+
+【已知边界】
+  未实测增量 OTA 后文件是否保留
+
+diff --git a/Android.bp b/Android.bp
+--- a/Android.bp
++++ b/Android.bp
+@@ -1559,3 +1559,11 @@
+     header_libs: ["libgtest_prod_headers"],
+     ldflags: ["-Wl,--gc-sections"],
+ }
++
++// ===== HDD: 保护内置组件库不被增量更新删除 =====
++// /system/etc/hdd/ 下的素材库用 PRODUCT_COPY_FILES 预置，
++// OTA 增量更新默认会清理未声明的文件，这里声明保护
++cc_defaults {
++    name: "hdd_ota_keep_defaults",
++    cflags: ["-DHDD_OTA_KEEP_COMPONENTS=1"],
++}

@@ -1,0 +1,477 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] SystemUI: 玻璃效果接入三个 View
+
+SystemUI: 玻璃效果接入三个 View
+
+【通知横幅】tryDrawGlass(..., Surface.BANNER) → 成功则只画文字
+【控制中心】tryDrawGlass(..., Surface.QS) → 成功则只画 HDD SYSTEM 标题条 + 亮度条
+【锁屏】tryDrawGlass(..., Surface.LOCKSCREEN, rect=(w*0.08,h*0.18,w*0.92,h*0.62))
+        玻璃只覆盖时间区域不是全屏
+
+【关键设计】玻璃画内容不画背景
+  原生模式：背景 + 内容全画
+  玻璃模式：玻璃提供背景 + 只画内容
+  切换时布局不变
+
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/hdd/HddNotificationBanner.kt
+@@ -0,0 +1,147 @@
++package com.android.systemui.statusbar.hdd
++
++import android.content.Context
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.NinePatch
++import android.graphics.Paint
++import android.graphics.Rect
++import android.graphics.RectF
++import android.view.View
++import com.hdd.glass.HddGlassConfig
++import com.hdd.glass.HddGlassIntegration
++
++/**
++ * HDD 通知横幅 —— 用**游戏原版对话框底图**
++ *
++ * 素材：hdd_dialog_box.png（1125×237，游戏原图）
++ * 这是绝区零游戏里 Fairy 对话框的真实底图，
++ * 顶部有个小凸起（尾巴），四角有细边框。
++ *
++ * 【不再自己画形状】——之前自己画的斜切矩形很难看。
++ */
++class HddNotificationBanner(context: Context) : View(context) {
++
++    var title: CharSequence = ""
++    var text: CharSequence = ""
++    var appName: CharSequence = ""
++
++    private var dialogBg: Bitmap? = null
++    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
++    private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
++    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
++    private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++
++    init {
++        loadBg()
++        titlePaint.color = Color.parseColor("#FFFFFF")   // 游戏白字
++        titlePaint.textSize = 15f * resources.displayMetrics.scaledDensity
++        titlePaint.isFakeBoldText = true
++        textPaint.color = Color.parseColor("#CCCCCC")
++        textPaint.textSize = 13f * resources.displayMetrics.scaledDensity
++        accentPaint.color = Color.parseColor("#D7F500")   // ZZZ 黄绿（Menu 按钮那个黄）
++    }
++
++    private fun loadBg() {
++        dialogBg = try {
++            val id = resources.getIdentifier("hdd_dialog_box", "drawable", context.packageName)
++            if (id != 0) BitmapFactory.decodeResource(resources, id) else null
++        } catch (e: Exception) { null }
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++        val w = width.toFloat()
++        val h = height.toFloat()
++        if (w <= 0 || h <= 0) return
++        val d = resources.displayMetrics.density
++
++        // ===== 玻璃模式（总开关+通知横幅子开关都开时）=====
++        if (HddGlassIntegration.tryDrawGlass(
++                this, canvas,
++                android.graphics.RectF(0f, 0f, w, h),
++                radius = 16f * d,
++                surface = HddGlassConfig.Surface.BANNER,
++                energy = 0f
++            )) {
++            // 玻璃已画好，继续画文字（不 return，文字要在玻璃上）
++            drawTextOnly(canvas, w, h, d)
++            return
++        }
++        // ===== 原生模式（原有逻辑）=====
++
++        // ===== 游戏对话框底图（拉伸填满）=====
++        dialogBg?.let { bmp ->
++            // 用 NinePatch 式的边缘拉伸：左右留 20% 不拉伸，中间拉伸
++            val srcLeft = (bmp.width * 0.12f).toInt()
++            val srcRight = (bmp.width * 0.88f).toInt()
++            val dstLeft = (w * 0.12f)
++            val dstRight = (w * 0.88f)
++
++            // 左段
++            canvas.drawBitmap(bmp, Rect(0, 0, srcLeft, bmp.height),
++                              RectF(0f, 0f, dstLeft, h), paint)
++            // 中段（拉伸）
++            canvas.drawBitmap(bmp, Rect(srcLeft, 0, srcRight, bmp.height),
++                              RectF(dstLeft, 0f, dstRight, h), paint)
++            // 右段
++            canvas.drawBitmap(bmp, Rect(srcRight, 0, bmp.width, bmp.height),
++                              RectF(dstRight, 0f, w, h), paint)
++        }
++
++        // ===== 左侧强调竖条（ZZZ 黄绿）=====
++        accentPaint.color = Color.parseColor("#D7F500")
++        canvas.drawRect(12f * d, h * 0.25f, 15f * d, h * 0.75f, accentPaint)
++
++        // ===== 文字 =====
++        val textLeft = 24f * d
++        var ty = h * 0.38f
++
++        if (appName.isNotEmpty()) {
++            textPaint.color = Color.parseColor("#999999")
++            textPaint.textSize = 11f * resources.displayMetrics.scaledDensity
++            canvas.drawText(appName.toString(), textLeft, ty, textPaint)
++            ty += 18f * d
++        }
++
++        titlePaint.textSize = 15f * resources.displayMetrics.scaledDensity
++        titlePaint.color = Color.parseColor("#FFFFFF")
++        canvas.drawText(ellipsize(title.toString(), titlePaint, w - textLeft * 2), textLeft, ty, titlePaint)
++        ty += 20f * d
++
++        textPaint.textSize = 13f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor("#CCCCCC")
++        canvas.drawText(ellipsize(text.toString(), textPaint, w - textLeft * 2), textLeft, ty, textPaint)
++    }
++
++    private fun ellipsize(s: String, p: Paint, maxW: Float): String {
++        if (p.measureText(s) <= maxW) return s
++        var end = s.length
++        while (end > 0 && p.measureText(s.substring(0, end) + "…") > maxW) end--
++        return s.substring(0, end) + "…"
++    }
++
++    /** 只画文字（玻璃模式下用）*/
++    private fun drawTextOnly(canvas: Canvas, w: Float, h: Float, d: Float) {
++        val textLeft = 24f * d
++        var ty = h * 0.38f
++
++        if (appName.isNotEmpty()) {
++            textPaint.color = Color.parseColor("#999999")
++            textPaint.textSize = 11f * resources.displayMetrics.scaledDensity
++            canvas.drawText(appName.toString(), textLeft, ty, textPaint)
++            ty += 18f * d
++        }
++
++        titlePaint.textSize = 15f * resources.displayMetrics.scaledDensity
++        titlePaint.color = Color.parseColor("#FFFFFF")
++        canvas.drawText(ellipsize(title.toString(), titlePaint, w - textLeft * 2), textLeft, ty, titlePaint)
++        ty += 20f * d
++
++        textPaint.textSize = 13f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor("#CCCCCC")
++        canvas.drawText(ellipsize(text.toString(), textPaint, w - textLeft * 2), textLeft, ty, textPaint)
++    }
++}
+
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/qs/hdd/HddQsBackground.kt
+@@ -0,0 +1,185 @@
++package com.android.systemui.qs.hdd
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.view.View
++import com.hdd.glass.HddGlassConfig
++import com.hdd.glass.HddGlassIntegration
++import com.hdd.style.HddZzzStyle
++
++/**
++ * HDD 控制中心背景 —— 只改颜色，不改布局
++ *
++ * 依据施工单 §3：「只改 QSTileView 背景 drawable + colors.xml 双套，布局时钟逻辑不动」
++ *
++ * 刚柔并济：
++ *   刚：顶部通栏横幅（斜切收尾）
++ *   柔：背景整体圆角过渡（顶部 24dp）
++ *
++ * 双主题自动跟随：
++ *   浅色：米白 #FDF5E6
++ *   深色：纯黑 #000000（不是深蓝）
++ */
++class HddQsBackground(context: Context) : View(context) {
++
++    var brightness: Float = 0.5f
++        set(v) { field = v.coerceIn(0f, 1f); invalidate() }
++    var darkMode: Boolean = true
++        set(v) { field = v; invalidate() }
++
++    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
++    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
++    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++
++    init {
++        textPaint.isFakeBoldText = true
++        textPaint.letterSpacing = 0.12f
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++        val w = width.toFloat()
++        val h = height.toFloat()
++        if (w <= 0 || h <= 0) return
++        val d = resources.displayMetrics.density
++
++        // ===== 玻璃模式 =====
++        if (HddGlassIntegration.tryDrawGlass(
++                this, canvas,
++                android.graphics.RectF(0f, 0f, w, h),
++                radius = 24f * d,
++                surface = HddGlassConfig.Surface.QS
++            )) {
++            drawContentOnly(canvas, w, h, d)
++            return
++        }
++        // ===== 原生模式 =====
++
++        // 配色
++        val bg = if (darkMode) "#000000" else "#FDF5E6"
++        val panel = if (darkMode) "#0A0A0A" else "#FFF8E7"
++        val accent = if (darkMode) "#98EFF0" else "#FFC300"
++        val line = if (darkMode) "#1A1A1A" else "#F0D12A"
++        val textDim = if (darkMode) "#999999" else "#8A8A8A"
++
++        // 全屏背景（纯黑 / 米白）
++        canvas.drawColor(Color.parseColor(bg))
++
++        // zzzui 棋盘格叠层（电视噪点质感）
++        val chessPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
++            shader = HddZzzStyle.chessboardShader()
++        }
++        canvas.drawRect(0f, 0f, w, h, chessPaint)
++
++        // ==== 【刚】顶部通栏横幅（斜切收尾，不是直角）====
++        val bannerH = 72f * d
++        val cutW = 28f * d
++        val bannerPath = android.graphics.Path()
++        bannerPath.moveTo(0f, 0f)
++        bannerPath.lineTo(w, 0f)
++        bannerPath.lineTo(w - cutW, bannerH)   // 斜切
++        bannerPath.lineTo(0f, bannerH)
++        bannerPath.close()
++
++        fillPaint.color = Color.parseColor(panel)
++        canvas.drawPath(bannerPath, fillPaint)
++        linePaint.strokeWidth = 1f * d
++        linePaint.color = Color.parseColor(line)
++        linePaint.alpha = 77
++        canvas.drawPath(bannerPath, linePaint)
++
++        // 标题（字距拉开，终端感）
++        textPaint.textSize = 18f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor(accent)
++        canvas.drawText("H.D.D.", 20f * d, 32f * d, textPaint)
++        textPaint.textSize = 10f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor(textDim)
++        canvas.drawText("CONTROL TERMINAL", 20f * d, 50f * d, textPaint)
++
++        // ==== 亮度条：只改颜色，轨道布局保持原生位置 ====
++        // 原生在底部，我们只换配色
++        val barY = h - 64f * d
++        val barH = 28f * d
++        val barLeft = 20f * d
++        val barRight = w - 20f * d
++
++        // 轨道（圆角 12dp → 柔）
++        fillPaint.color = Color.parseColor(panel)
++        canvas.drawRoundRect(barLeft, barY, barRight, barY + barH, 12f * d, 12f * d, fillPaint)
++
++        // 进度（渐变：line → accent）
++        val fillRight = barLeft + (barRight - barLeft) * brightness
++        val grad = android.graphics.LinearGradient(
++            barLeft, barY, barRight, barY,
++            Color.parseColor(line), Color.parseColor(accent),
++            android.graphics.Shader.TileMode.CLAMP
++        )
++        fillPaint.shader = grad
++        canvas.drawRoundRect(barLeft, barY, fillRight, barY + barH, 12f * d, 12f * d, fillPaint)
++        fillPaint.shader = null
++
++        // 描边
++        linePaint.color = Color.parseColor(line)
++        linePaint.alpha = 100
++        canvas.drawRoundRect(barLeft, barY, barRight, barY + barH, 12f * d, 12f * d, linePaint)
++
++        // 标签
++        textPaint.textSize = 9f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor(textDim)
++        textPaint.isFakeBoldText = false
++        canvas.drawText("BRIGHTNESS  ${(brightness * 100).toInt()}%", barLeft, barY - 8f * d, textPaint)
++    }
++
++    /** 只画内容（玻璃模式下用，不画背景）*/
++    private fun drawContentOnly(canvas: Canvas, w: Float, h: Float, d: Float) {
++        val panel = if (darkMode) "#0A0A0A" else "#FFF8E7"
++        val accent = if (darkMode) "#C9F8FF" else "#E6A800"
++        val textDim = if (darkMode) "#5C7A8C" else "#8A8A8A"
++
++        // 顶部横幅
++        val bannerH = 72f * d
++        val cutW = 28f * d
++        val bannerPath = android.graphics.Path()
++        bannerPath.moveTo(0f, 0f)
++        bannerPath.lineTo(w, 0f)
++        bannerPath.lineTo(w - cutW, bannerH)
++        bannerPath.lineTo(0f, bannerH)
++        bannerPath.close()
++
++        fillPaint.color = Color.parseColor(panel)
++        fillPaint.alpha = 200
++        canvas.drawPath(bannerPath, fillPaint)
++        fillPaint.alpha = 255
++
++        textPaint.textSize = 18f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor(accent)
++        textPaint.isFakeBoldText = true
++        canvas.drawText("H.D.D.", 20f * d, 32f * d, textPaint)
++        textPaint.textSize = 10f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor(textDim)
++        textPaint.isFakeBoldText = false
++        canvas.drawText("CONTROL TERMINAL", 20f * d, 50f * d, textPaint)
++
++        // 底部亮度条
++        val barY = h - 64f * d
++        val barH = 28f * d
++        val barLeft = 20f * d
++        val barRight = w - 20f * d
++
++        fillPaint.color = Color.parseColor(panel)
++        fillPaint.alpha = 200
++        canvas.drawRoundRect(barLeft, barY, barRight, barY + barH, 12f * d, 12f * d, fillPaint)
++
++        val fillRight = barLeft + (barRight - barLeft) * brightness
++        fillPaint.color = Color.parseColor(accent)
++        fillPaint.alpha = 220
++        canvas.drawRoundRect(barLeft, barY, fillRight, barY + barH, 12f * d, 12f * d, fillPaint)
++        fillPaint.alpha = 255
++
++        textPaint.textSize = 9f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor(textDim)
++        canvas.drawText("亮度 ${(brightness * 100).toInt()}%", barLeft, barY - 8f * d, textPaint)
++    }
++}
+
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/lockscreen/hdd/HddLockClock.kt
+@@ -0,0 +1,119 @@
++package com.android.systemui.lockscreen.hdd
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.graphics.Path
++import android.view.View
++import com.hdd.glass.HddGlassConfig
++import com.hdd.glass.HddGlassIntegration
++import com.hdd.style.HddZzzStyle
++import java.text.SimpleDateFormat
++import java.util.Date
++import java.util.Locale
++
++/**
++ * HDD 风格锁屏时钟
++ *
++ * 设计：
++ *   · 大号等宽数字（HDD 的终端感）
++ *   · 时间上下方有刻度线（仪表盘感）
++ *   · 日期用中文
++ *   · 右上角状态角标
++ */
++class HddLockClock(context: Context) : View(context) {
++
++    companion object {
++        const val TEXT = "#FFFFFF"
++        const val DIM = "#999999"
++        const val CYAN = "#008BFF"
++        const val LINE = "#1A1A1A"
++    }
++
++    private val timePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
++    private val datePaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
++    private val path = Path()
++
++    private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
++    private val dateFmt = SimpleDateFormat("M月d日 EEEE", Locale.CHINA)
++    private var lastTime = ""
++
++    init {
++        timePaint.color = Color.parseColor(TEXT)
++        timePaint.isFakeBoldText = false
++        timePaint.typeface = android.graphics.Typeface.MONOSPACE
++        datePaint.color = Color.parseColor(DIM)
++        linePaint.color = Color.parseColor(LINE)
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++        val w = width.toFloat()
++        val h = height.toFloat()
++        if (w <= 0 || h <= 0) return
++        val d = resources.displayMetrics.density
++
++        // ===== 玻璃模式（锁屏时间区域加玻璃底板）=====
++        if (HddGlassIntegration.tryDrawGlass(
++                this, canvas,
++                android.graphics.RectF(w * 0.08f, h * 0.18f, w * 0.92f, h * 0.62f),
++                radius = 24f * d,
++                surface = HddGlassConfig.Surface.LOCKSCREEN
++            )) {
++            // 玻璃底画好，继续画时钟
++        }
++        // ===== 原生模式 =====
++
++        val now = Date()
++        val timeStr = timeFmt.format(now)
++        val dateStr = dateFmt.format(now)
++
++        // ==== 大号时间 ====
++        timePaint.textSize = h * 0.42f
++        timePaint.textAlign = Paint.Align.CENTER
++        // 垂直居中偏上
++        val timeY = h * 0.42f
++        canvas.drawText(timeStr, w / 2f, timeY, timePaint)
++
++        // ==== 时间上方刻度线（仪表盘感）====
++        linePaint.strokeWidth = 1.5f * d
++        val tickY = timeY - h * 0.30f
++        val tickW = w * 0.28f
++        for (i in -3..3) {
++            val x = w / 2f + i * (tickW / 6f)
++            val len = if (i == 0) 10f * d else 5f * d
++            canvas.drawLine(x, tickY, x, tickY + len, linePaint)
++        }
++
++        // ==== 时间下方分隔线 ====
++        linePaint.color = Color.parseColor(CYAN)
++        linePaint.alpha = 120
++        canvas.drawLine(w * 0.35f, timeY + h * 0.10f, w * 0.65f, timeY + h * 0.10f, linePaint)
++
++        // ==== 日期 ====
++        datePaint.textSize = h * 0.09f
++        datePaint.textAlign = Paint.Align.CENTER
++        canvas.drawText(dateStr, w / 2f, timeY + h * 0.24f, datePaint)
++
++        // ==== 右上角状态角标 ====
++        linePaint.color = Color.parseColor(CYAN)
++        linePaint.alpha = 200
++        val cornerSize = 8f * d
++        val margin = 12f * d
++        // 右上角 L 形
++        canvas.drawLine(w - margin - cornerSize, margin, w - margin, margin, linePaint)
++        canvas.drawLine(w - margin, margin, w - margin, margin + cornerSize, linePaint)
++        // 左下角 L 形
++        canvas.drawLine(margin, h - margin - cornerSize, margin, h - margin, linePaint)
++        canvas.drawLine(margin, h - margin, margin + cornerSize, h - margin, linePaint)
++    }
++
++    /** 每分钟刷新一次 */
++    fun refresh() {
++        val t = timeFmt.format(Date())
++        if (t != lastTime) { lastTime = t; invalidate() }
++        postDelayed({ refresh() }, 15_000L)
++    }
++}

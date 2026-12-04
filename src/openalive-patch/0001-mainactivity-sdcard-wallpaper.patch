@@ -1,0 +1,30 @@
+diff --git a/app/java/org/aliveclean/MainActivity.java b/app/java/org/aliveclean/MainActivity.java
+index 51b51db..0c88e31 100644
+--- a/app/java/org/aliveclean/MainActivity.java
++++ b/app/java/org/aliveclean/MainActivity.java
+@@ -67,7 +67,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
+         String title=chosen.pairedFrame()?(mode==0?"相框照片":"锁屏与桌面照片"):mode==2?"桌面照片":"照片";
+         if(chosen.cosmic!=0){startActivity(new Intent(this,DynamicLibraryActivity.class));return;}
+         editor.dialogs.choices(title,new String[]{"魅族静态壁纸","自选照片"},(dialog,which)->{
+-                if(which==0)WallpaperLibrary.show(this,editor.dialogs,asset->importImage(()->getAssets().open(asset)));
++                if(which==0)WallpaperLibrary.show(this,editor.dialogs,asset->importImage(()->openWallpaper(asset)));
+                 else editor.dialogs.choices("选择照片来源",PhotoSources.LABELS,(sourceDialog,source)->openPhotoSource(source)).show();
+             }).show();
+     }
+@@ -223,6 +223,16 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
+             byte[] b=new byte[65536];for(int n;(n=in.read(b))!=-1;)out.write(b,0,n);return file;
+         }catch(IOException e){file.delete();throw e;}
+     }
++    /** ★ HDD 补丁：支持 /sdcard 绝对路径和 assets 相对路径 */
++    private InputStream openWallpaper(String path) throws IOException {
++        // /sdcard 等绝对路径 → 直接读文件
++        if (path.startsWith("/")) {
++            return new FileInputStream(path);
++        }
++        // assets 相对路径 → 原逻辑
++        return getAssets().open(path);
++    }
++
+     @Override protected void onSaveInstanceState(Bundle state){state.putInt("mode",mode);state.putInt("importTarget",importTarget);state.putBoolean("awaitingApply",awaitingApply);state.putInt("previousWallpaperId",previousWallpaperId);state.putInt("previousLockId",previousLockId);state.putBoolean("pickerResultReliable",pickerResultReliable);super.onSaveInstanceState(state);}
+     @Override public void onSurfaceTextureAvailable(SurfaceTexture texture,int width,int height){previewSurface=new Surface(texture);renderer.attach(previewSurface,width,height);}
+     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture,int width,int height){renderer.attach(previewSurface,width,height);}

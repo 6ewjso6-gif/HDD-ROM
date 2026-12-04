@@ -1,0 +1,54 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] device/polaris: HDD 预装应用配置
+
+把 HDD 自建应用编进 ROM：
+  · HddPushCenter      系统级推送服务（priv-app）
+  · HddSystemUIEX      SystemUI 扩展库（眼徽/玻璃效果）
+  · HddEdgeGuard       边缘防误触（已在 frameworks/native）
+  · HddManager         管理应用（待建）
+  · AuraPlayer         系统级音乐播放器（预装原版 APK）
+  · PDF 阅读器         系统级 PDF 阅读器（com.yxl.pdfread）
+
+--- a/device.mk
++++ b/device.mk
+@@ -1,0 +1,40 @@
++# ============================================================
++# HDD-ROM 预装应用
++# ============================================================
++
++# ① 自建应用（源码编译）
++PRODUCT_PACKAGES += \
++    HddPushCenter \
++    HddSystemUIEX \
++    HddManager
++
++# ② 预编译 APK（原版预装，不改源码）
++#    AuraPlayer：系统级音乐播放器（AGPL-3.0，原版不改）
++#    PDF 阅读器：com.yxl.pdfread（用户自建）
++PRODUCT_PACKAGES += \
++    AuraPlayer \
++    PdfReader
++
++# ③ 系统分区路径配置
++#    HddPushCenter 放 priv-app（需要特权）
++#    其他放 system/app（可卸载）
++PRODUCT_COPY_FILES += \
++    device/xiaomi/polaris/prebuilt/app/AuraPlayer/AuraPlayer.apk:system/app/AuraPlayer/AuraPlayer.apk \
++    device/xiaomi/polaris/prebuilt/app/PdfReader/PdfReader.apk:system/app/PdfReader/PdfReader.apk
++
++# ④ privapp 权限白名单
++PRODUCT_COPY_FILES += \
++    device/xiaomi/polaris/prebuilt/etc/privapp-permissions-com.hdd.pushcenter.xml:system/etc/permissions/privapp-permissions-com.hdd.pushcenter.xml
++
++# ⑤ 默认应用配置
++#    音乐播放器 → AuraPlayer
++#    PDF → PdfReader
++PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
++    ro.hdd.default.music=btm.m.auraplayer \
++    ro.hdd.default.pdf=com.yxl.pdfread
++
++# ⑥ 默认关闭 LineageOS 自带的 Aperture 音乐等（避免冲突）
++PRODUCT_PACKAGES -= \
++    Twelve \
++    AudioFX \
++    Camelot

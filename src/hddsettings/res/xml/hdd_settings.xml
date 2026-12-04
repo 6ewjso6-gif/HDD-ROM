@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HDD 定制中心 —— 卡片化布局
+  技术方案：LayoutPreference + MaterialCardView（AOSP 官方推荐）
+  设计参考：RisingOS 9 图1图2（28dp 圆角卡片）
+-->
+<PreferenceScreen
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:settings="http://schemas.android.com/apk/res-auto"
+    android:key="hdd_settings"
+    android:title="@string/hdd_center_title">
+
+    <!-- 顶部：HDD 标识卡 -->
+    <com.android.settingslib.widget.LayoutPreference
+        android:key="hdd_header"
+        android:selectable="false"
+        android:layout="@layout/hdd_header_card"
+        settings:controller="com.hdd.settings.HddHeaderController" />
+
+    <!-- 卡片 1：Fairy 助手 -->
+    <com.android.settingslib.widget.LayoutPreference
+        android:key="hdd_card_fairy"
+        android:selectable="false"
+        android:layout="@layout/hdd_card_generic"
+        settings:controller="com.hdd.settings.HddFairyCardController" />
+
+    <!-- 卡片 2：系统推送 -->
+    <com.android.settingslib.widget.LayoutPreference
+        android:key="hdd_card_push"
+        android:selectable="false"
+        android:layout="@layout/hdd_card_generic"
+        settings:controller="com.hdd.settings.HddPushCardController" />
+
+    <!-- 卡片 3：SIM 遮蔽 -->
+    <com.android.settingslib.widget.LayoutPreference
+        android:key="hdd_card_simshield"
+        android:selectable="false"
+        android:layout="@layout/hdd_card_generic"
+        settings:controller="com.hdd.settings.HddSimShieldCardController" />
+
+    <!-- 卡片 4：遥测与备份 -->
+    <com.android.settingslib.widget.LayoutPreference
+        android:key="hdd_card_telemetry"
+        android:selectable="false"
+        android:layout="@layout/hdd_card_generic"
+        settings:controller="com.hdd.settings.HddTelemetryCardController" />
+
+    <!-- 卡片 5：关于 -->
+    <com.android.settingslib.widget.LayoutPreference
+        android:key="hdd_card_about"
+        android:selectable="false"
+        android:layout="@layout/hdd_card_generic"
+        settings:controller="com.hdd.settings.HddAboutCardController" />
+
+</PreferenceScreen>

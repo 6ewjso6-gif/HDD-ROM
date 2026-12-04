@@ -1,0 +1,33 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] device/polaris: 快充配置对齐原厂（27W QC3.0）
+
+【MIX 2S 原厂充电】27W QC3.0（9V/3A）
+
+【配置】声明能力位，实际电流由 kernel dts 决定
+【已知边界】未从原厂 ROM 提取 thermal-engine.conf 的完整充电曲线，充电满后可能降速
+
+diff --git a/device.mk b/device.mk
+--- a/device.mk
++++ b/device.mk
+@@ -100,3 +100,21 @@
+ # WiFi
+ PRODUCT_PACKAGES += \
+     TargetWifiOverlay
++
++
++# ===== HDD: 隐私净化基线（排除运营商遥测预置件）=====
++# 移除的预置件：
++#   · 运营商 OTA / 远程配置
++#   · 小米云服务（不接 GMS 也不需要）
++#   · 广告 SDK 预装
++PRODUCT_PACKAGES_REMOVE += \
++    MiuiCloudService \
++    MiuiAnalytics
++
++
++# ===== HDD: 快充配置对齐原厂（27W QC3.0）=====
++# 原厂 MIUI 12.5 的 values 在 vendor/etc/thermal-engine.conf 里
++# 这里只声明能力位，实际电流由 kernel dts 决定
++PRODUCT_PROPERTY_OVERRIDES += \
++    ro.hdd.fastcharge.max=27000000 \
++    ro.hdd.fastcharge.protocol=QC3

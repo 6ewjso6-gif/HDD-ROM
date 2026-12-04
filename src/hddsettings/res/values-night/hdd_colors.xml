@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色模式下卡片用 #141414，页面纯黑 -->
+    <color name="hdd_card_bg">#FF141414</color>
+    <color name="hdd_page_bg">#FF000000</color>
+    <color name="hdd_accent">#FFFFD23F</color>
+</resources>

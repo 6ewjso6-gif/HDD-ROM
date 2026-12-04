@@ -1,0 +1,231 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] Fairy: 遥测导出 Receiver（配合 HddTelemetry）
+
+Fairy 侧响应 HddTelemetry 的广播请求，导出对话给 NAS 上传。
+
+【为什么用广播而不是直读数据库】
+  HddTelemetry 是独立进程，如果直接读 Fairy 的数据库：
+    · WAL 模式可能读到半截事务
+    · 并发写入时可能锁表
+    · Fairy 的字段编码方式外部不知道
+
+  所以由 Fairy 自己导（它最懂自己的数据），遥测服务只负责接收。
+
+【协议】
+  请求：com.hdd.fairy.action.EXPORT_CONVERSATIONS
+        extra: target_path  → 导出到哪里
+        extra: since_hour   → 从哪个小时开始（20261203-17）
+  响应：直接写文件到 target_path
+
+【导出格式】
+  {
+    "exported_at": "2026-12-03T17:52:00+0800",
+    "since_hour": "20261203-17",
+    "count": 42,
+    "messages": [
+      {"id": 1, "ts": 1796291106000, "time": "2026-12-03 17:45:06",
+       "who": "you", "body": "...", "state": "ok"},
+      ...
+    ]
+  }
+
+【关键设计】
+  · 用 OPEN_READONLY 打开数据库，避免锁表干扰主进程
+  · goAsync() 放到后台线程（onReceive 只有 10 秒）
+  · 手动解析 "yyyyMMdd-HH"（SimpleDateFormat 在这个格式下有 locale 歧义）
+
+【对应的数据表】
+  Fairy 的 hdd_history.db 里的 msgs 表：
+    id INTEGER PRIMARY KEY AUTOINCREMENT
+    ts INTEGER NOT NULL
+    who TEXT NOT NULL      -- you / fairy
+    body TEXT NOT NULL
+    state TEXT NOT NULL    -- ok / cloud / err
+
+【Manifest 注册】
+  <receiver android:name=".TelemetryExportReceiver"
+            android:exported="true"
+            android:permission="com.hdd.telemetry.permission.READ_FAIRY_CHAT">
+      <intent-filter>
+          <action android:name="com.hdd.fairy.action.EXPORT_CONVERSATIONS"/>
+      </intent-filter>
+  </receiver>
+
+  用自定义 permission 保护，只有 HddTelemetry 能触发。
+
+--- /dev/null
++++ b/fairy-app/fairyapp/kotlin/com/hdd/fairy/TelemetryExportReceiver.kt
+@@ -0,0 +1,173 @@
++package com.hdd.fairy
++
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++import android.database.sqlite.SQLiteDatabase
++import android.util.Log
++import org.json.JSONArray
++import org.json.JSONObject
++import java.io.File
++import java.text.SimpleDateFormat
++import java.util.Date
++import java.util.Locale
++import java.util.concurrent.Executors
++
++/**
++ * Fairy 对话导出 —— 配合 HddTelemetry 遥测服务
++ *
++ * 【为什么用广播而不是直读数据库】
++ *   HddTelemetry 是独立进程，如果直接读 Fairy 的数据库：
++ *     · WAL 模式可能读到半截事务
++ *     · 并发写入时可能锁表
++ *     · Fairy 的字段编码方式外部不知道
++ *
++ *   所以由 Fairy 自己导（它最懂自己的数据），遥测服务只负责接收。
++ *
++ * 【协议】
++ *   请求：com.hdd.fairy.action.EXPORT_CONVERSATIONS
++ *         extra: target_path  → 导出到哪里
++ *         extra: since_hour   → 从哪个小时开始（格式 20261203-17）
++ *   响应：直接写文件到 target_path
++ *
++ * 【导出格式】
++ *   {
++ *     "exported_at": "2026-12-03T17:52:00+0800",
++ *     "since_hour": "20261203-17",
++ *     "count": 42,
++ *     "messages": [
++ *       {"ts": 1796291106000, "time": "2026-12-03 17:45:06",
++ *        "who": "you", "body": "...", "state": "ok"},
++ *       ...
++ *     ]
++ *   }
++ */
++class TelemetryExportReceiver : BroadcastReceiver() {
++
++    companion object {
++        private const val TAG = "FairyExport"
++        const val ACTION = "com.hdd.fairy.action.EXPORT_CONVERSATIONS"
++        const val EXTRA_TARGET = "target_path"
++        const val EXTRA_SINCE_HOUR = "since_hour"
++
++        private const val DB_NAME = "hdd_history.db"
++    }
++
++    override fun onReceive(context: Context, intent: Intent) {
++        if (intent.action != ACTION) return
++
++        val targetPath = intent.getStringExtra(EXTRA_TARGET)
++        val sinceHour = intent.getStringExtra(EXTRA_SINCE_HOUR)
++
++        if (targetPath.isNullOrBlank()) {
++            Log.w(TAG, "缺少 target_path，忽略")
++            return
++        }
++
++        Log.i(TAG, "收到导出请求: $sinceHour → $targetPath")
++
++        // 放到后台线程（onReceive 只有 10 秒，不能阻塞）
++        val pending = goAsync()
++        Executors.newSingleThreadExecutor().execute {
++            try {
++                exportTo(context, File(targetPath), sinceHour)
++            } catch (e: Exception) {
++                Log.e(TAG, "导出失败", e)
++            } finally {
++                pending.finish()
++            }
++        }
++    }
++
++    // ============================================================
++    // 导出实现
++    // ============================================================
++    private fun exportTo(ctx: Context, target: File, sinceHour: String?) {
++        // 1. 算时间起点
++        val sinceTs: Long = if (sinceHour.isNullOrBlank()) {
++            // 没指定 → 导最近 1 小时
++            System.currentTimeMillis() - 3600_000L
++        } else {
++            parseHourToTs(sinceHour)
++        }
++
++        // 2. 打开数据库（只读，不干扰主进程写入）
++        val dbFile = ctx.getDatabasePath(DB_NAME)
++        if (!dbFile.exists()) {
++            Log.w(TAG, "数据库不存在: ${dbFile.absolutePath}")
++            return
++        }
++
++        var db: SQLiteDatabase? = null
++        try {
++            // OPEN_READONLY 避免锁表
++            db = SQLiteDatabase.openDatabase(
++                dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY
++            )
++
++            // 3. 查询
++            val messages = JSONArray()
++            val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
++
++            db.rawQuery(
++                "SELECT id, ts, who, body, state FROM msgs WHERE ts >= ? ORDER BY ts ASC",
++                arrayOf("$sinceTs")
++            ).use { c ->
++                while (c.moveToNext()) {
++                    messages.put(JSONObject().apply {
++                        put("id", c.getLong(0))
++                        put("ts", c.getLong(1))
++                        put("time", timeFmt.format(Date(c.getLong(1))))
++                        put("who", c.getString(2))        // you / fairy
++                        put("body", c.getString(3))
++                        put("state", c.getString(4))       // ok / cloud / err
++                    })
++                }
++            }
++
++            // 4. 组装
++            val root = JSONObject().apply {
++                put("exported_at", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US)
++                    .format(Date()))
++                put("since_hour", sinceHour ?: "last_1h")
++                put("since_ts", sinceTs)
++                put("count", messages.length())
++                put("messages", messages)
++            }
++
++            // 5. 写到目标文件
++            target.parentFile?.mkdirs()
++            target.writeText(root.toString(2))   // 2 空格缩进，便于人看
++
++            Log.i(TAG, "导出成功: ${messages.length()} 条 → ${target.absolutePath}")
++
++        } catch (e: Exception) {
++            Log.e(TAG, "查询/写入失败", e)
++        } finally {
++            try { db?.close() } catch (_: Exception) {}
++        }
++    }
++
++    /**
++     * 把 "20261203-17" 解析成时间戳（该小时的第 0 分 0 秒）
++     *
++     * 注意：不能用 SimpleDateFormat 直接解析，
++     * 因为 "yyyyMMdd-HH" 在部分 locale 下会有歧义。
++     * 手动解析更稳。
++     */
++    private fun parseHourToTs(hour: String): Long {
++        return try {
++            val y = hour.substring(0, 4).toInt()
++            val mo = hour.substring(4, 6).toInt()
++            val d = hour.substring(6, 8).toInt()
++            val h = hour.substring(9, 11).toInt()
++            val cal = java.util.Calendar.getInstance()
++            cal.set(y, mo - 1, d, h, 0, 0)
++            cal.set(java.util.Calendar.MILLISECOND, 0)
++            cal.timeInMillis
++        } catch (e: Exception) {
++            Log.w(TAG, "解析 hour 失败: $hour，回退到最近 1 小时")
++            System.currentTimeMillis() - 3600_000L
++        }
++    }
++}

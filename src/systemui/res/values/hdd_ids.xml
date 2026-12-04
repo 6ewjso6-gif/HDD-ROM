@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HDD SystemUI 资源 ID 声明
+  给注入到原生布局里的自定义 View 分配稳定 ID
+-->
+<resources>
+    <!-- 眼徽状态栏视图（HddEyeStatusView）-->
+    <item type="id" name="hdd_eye_status" />
+
+    <!-- 通知横幅（HddNotificationBanner）-->
+    <item type="id" name="hdd_notification_banner" />
+
+    <!-- 控制中心背景（HddQsBackground）-->
+    <item type="id" name="hdd_qs_background" />
+
+    <!-- 锁屏时钟（HddLockClock）-->
+    <item type="id" name="hdd_lock_clock" />
+
+    <!-- 音量面板 -->
+    <item type="id" name="hdd_volume_panel" />
+</resources>

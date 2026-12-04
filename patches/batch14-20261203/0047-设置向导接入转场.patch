@@ -1,0 +1,38 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] HddSetupWizard: 接入转场（第 0 步）
+
+修改 HddSetupWizardActivity：
+
+1. onCreate() 从 showWelcome() 改为 showTransition()
+2. 新增 showTransition() 方法（第 0 步）
+3. showWelcome() 里设置 welcome.startFromTransitionEnd = true
+4. onBackPressed() 增加 step == 0 分支（转场中不允许返回）
+
+修改 HddWizardWelcome：
+
+新增属性：
+```kotlin
+var startFromTransitionEnd: Boolean = false
+```
+
+作用：告诉欢迎页「眼徽已经在转场终点位置了，
+      不要再做入场动画，直接从当前位置继续」。
+
+这样三段连成一个连续运动：
+  开机动画（3.66s）→ 转场（0.8s）→ 向导
+  眼徽全程不中断，只是缩放 + 上移。
+
+--- a/packages/apps/HddSetupWizard/src/com/hdd/setupwizard/HddSetupWizardActivity.kt
++++ b/packages/apps/HddSetupWizard/src/com/hdd/setupwizard/HddSetupWizardActivity.kt
+@@ 第 45 行附近 @@
+-        showWelcome()
++        showTransition()
+@@ 新增方法 @@
++    private fun showTransition() {
++        step = 0
++        root.removeAllViews()
++        val trans = HddWizardTransition(this)
++        trans.onTransitionEnd = { showWelcome() }
++        root.addView(trans, FrameLayout.LayoutParams(-1, -1))
++        trans.start()
++    }

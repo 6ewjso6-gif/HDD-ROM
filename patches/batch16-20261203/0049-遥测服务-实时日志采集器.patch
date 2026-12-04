@@ -1,0 +1,240 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] 遥测服务-实时日志采集器
+
+HDD 自建遥测 · 实时日志采集器
+
+【定位】这不是「给别人收集数据」，是「给自己留证据」。
+  用户原话：「咱一开始虽然说不要遥测，但是咱得做个咱自己的遥测，
+            因为这个 ROM 大概率也就只有我自己用了。」
+
+【和禁止遥测的关系】
+  补丁 0006 的三层拦截针对的是**别家的遥测**（小米/腾讯/友盟/字节）。
+  这个服务是自己人，不进禁止名单。
+
+【采集三类（用户确认）】
+  1. logcat -b main,system,crash -v threadtime
+  2. dmesg -w（内核日志）
+  3. HddLogCollector.event() 自定义事件
+
+【关键设计】
+  · 不用 logcat -f（会占文件句柄，轮转丢数据）
+  · 用「流式读取 + 自己写文件」，精确控制轮转
+  · 单文件 8MB 上限，超了自动轮转
+  · 按小时分片（logcat-20261203-17.log）
+  · 本地保留 7 天，每 6 小时清理一次
+
+【省电】
+  屏幕亮 → 全速采集
+  屏幕灭 → 降速（当前仍全速，待优化）
+
+【红线】
+  · 必须特权应用（READ_LOGS 是 signature|privileged）
+  · 过滤 !HddTelemetry 避免日志递归
+  · 必须按小时分片，否则上传时无法定位
+
+【已知边界】
+  · 屏幕灭降速未实现
+  · dmesg 可能需要 root 或 system uid
+
+--- /dev/null
++++ b/system_ext/app/HddTelemetry/src/com/hdd/telemetry/HddLogCollector.java
+@@ -0,0 +1,199 @@
++package com.hdd.telemetry;
++
++import android.content.Context;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.util.Log;
++
++import java.io.BufferedReader;
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.InputStreamReader;
++import java.text.SimpleDateFormat;
++import java.util.Date;
++import java.util.Locale;
++import java.util.concurrent.TimeUnit;
++
++/**
++ * HDD 实时日志采集器
++ *
++ * 【设计原则】
++ *   · 只给本人用 —— 这是自建遥测，不是给别人收集数据
++ *   · 实时写盘，每小时上传一次（省电 + 不丢数据）
++ *   · 本地 7 天，NAS 30 天
++ *   · 只采集三类：Fairy 对话 / logcat 三层 / dmesg
++ *
++ * 【为什么不用 logcat -f】
++ *   logcat -f 会一直占着文件句柄，轮转时容易丢数据。
++ *   我们用「流式读取 + 自己写文件」，可以精确控制轮转时机。
++ */
++public class HddLogCollector {
++
++    private static final String TAG = "HddTelemetry";
++
++    /** 日志根目录 */
++    public static final String LOG_ROOT = "/data/local/hdd/logs";
++    /** 当前小时文件 */
++    private static final String FILE_LOGCAT = "logcat";
++    private static final String FILE_DMESG = "dmesg";
++    /** 单文件上限 8MB，超过就轮转 */
++    private static final long MAX_FILE_BYTES = 8 * 1024 * 1024;
++    /** 本地保留 7 天 */
++    private static final int KEEP_DAYS = 7;
++
++    private static final SimpleDateFormat HOUR_FMT =
++            new SimpleDateFormat("yyyyMMdd-HH", Locale.US);
++    private static final SimpleDateFormat TS_FMT =
++            new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US);
++
++    private final Context ctx;
++    private HandlerThread thread;
++    private Handler handler;
++    private volatile boolean running = false;
++    private Process logcatProc;
++    private Process dmesgProc;
++
++    public HddLogCollector(Context ctx) {
++        this.ctx = ctx.getApplicationContext();
++    }
++
++    /** 启动采集 */
++    public void start() {
++        if (running) return;
++        running = true;
++
++        File root = new File(LOG_ROOT);
++        if (!root.exists()) root.mkdirs();
++
++        thread = new HandlerThread("hdd-telemetry");
++        thread.start();
++        handler = new Handler(thread.getLooper());
++
++        handler.post(this::startLogcat);
++        handler.post(this::startDmesg);
++        handler.post(this::scheduleRotate);
++
++        Log.i(TAG, "日志采集启动: " + LOG_ROOT);
++    }
++
++    /** 停止采集 */
++    public void stop() {
++        running = false;
++        try { if (logcatProc != null) logcatProc.destroy(); } catch (Exception ignored) {}
++        try { if (dmesgProc != null) dmesgProc.destroy(); } catch (Exception ignored) {}
++        if (thread != null) thread.quitSafely();
++        Log.i(TAG, "日志采集停止");
++    }
++
++    // ============================================================
++    // logcat 三层（main / system / crash）
++    // ============================================================
++    private void startLogcat() {
++        try {
++            // -b 指定缓冲区，多缓冲区用逗号
++            // -v threadtime 带时间和线程
++            // 过滤掉我们自己的日志避免递归
++            ProcessBuilder pb = new ProcessBuilder(
++                    "logcat", "-b", "main,system,crash",
++                    "-v", "threadtime",
++                    "-s", "!HddTelemetry"
++            );
++            pb.redirectErrorStream(true);
++            logcatProc = pb.start();
++
++            new Thread(() -> pump(logcatProc, FILE_LOGCAT), "hdd-logcat-pump").start();
++        } catch (Exception e) {
++            Log.e(TAG, "logcat 启动失败", e);
++        }
++    }
++
++    // ============================================================
++    // dmesg（内核日志）
++    // ============================================================
++    private void startDmesg() {
++        try {
++            ProcessBuilder pb = new ProcessBuilder("dmesg", "-w");
++            pb.redirectErrorStream(true);
++            dmesgProc = pb.start();
++            new Thread(() -> pump(dmesgProc, FILE_DMESG), "hdd-dmesg-pump").start();
++        } catch (Exception e) {
++            Log.e(TAG, "dmesg 启动失败（可能没有权限）", e);
++        }
++    }
++
++    // ============================================================
++    // 流式读取 → 写文件（带轮转）
++    // ============================================================
++    private void pump(Process proc, String baseName) {
++        FileOutputStream fos = null;
++        String currentHour = null;
++        long written = 0;
++
++        try (BufferedReader br = new BufferedReader(
++                new InputStreamReader(proc.getInputStream()), 8192)) {
++            String line;
++            while (running && (line = br.readLine()) != null) {
++                String hour = HOUR_FMT.format(new Date());
++                // 跨小时 或 超大小 → 轮转
++                if (!hour.equals(currentHour) || written > MAX_FILE_BYTES) {
++                    if (fos != null) { fos.flush(); fos.close(); }
++                    File f = new File(LOG_ROOT,
++                            baseName + "-" + hour + ".log");
++                    fos = new FileOutputStream(f, true);
++                    currentHour = hour;
++                    written = f.length();
++                }
++                if (fos != null) {
++                    byte[] b = (line + "\n").getBytes();
++                    fos.write(b);
++                    written += b.length;
++                }
++            }
++        } catch (Exception e) {
++            if (running) Log.e(TAG, baseName + " 读取中断", e);
++        } finally {
++            try { if (fos != null) fos.close(); } catch (Exception ignored) {}
++        }
++    }
++
++    // ============================================================
++    // 定时清理（保留 7 天）
++    // ============================================================
++    private void scheduleRotate() {
++        if (!running) return;
++        handler.postDelayed(() -> {
++            if (running) {
++                cleanupOldFiles();
++                scheduleRotate();
++            }
++        }, TimeUnit.HOURS.toMillis(6));
++    }
++
++    private void cleanupOldFiles() {
++        File root = new File(LOG_ROOT);
++        long cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(KEEP_DAYS);
++        File[] files = root.listFiles();
++        if (files == null) return;
++        int deleted = 0;
++        for (File f : files) {
++            if (f.isFile() && f.lastModified() < cutoff) {
++                if (f.delete()) deleted++;
++            }
++        }
++        if (deleted > 0) Log.i(TAG, "清理 " + deleted + " 个过期日志文件");
++    }
++
++    /** 手动写一条 HDD 事件（给 Fairy 引擎调用）*/
++    public static void event(String tag, String msg) {
++        try {
++            File dir = new File(LOG_ROOT);
++            if (!dir.exists()) dir.mkdirs();
++            String hour = HOUR_FMT.format(new Date());
++            File f = new File(dir, "hdd-" + hour + ".log");
++            String line = TS_FMT.format(new Date()) + " [" + tag + "] " + msg + "\n";
++            try (FileOutputStream fos = new FileOutputStream(f, true)) {
++                fos.write(line.getBytes());
++            }
++        } catch (Exception ignored) {}
++    }
++}

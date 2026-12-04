@@ -1,0 +1,33 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] HddManager-fileprovider配置
+
+HddManager FileProvider 路径配置
+
+【说明】
+  当前日志导出**不用 FileProvider**（避免 androidx 依赖），
+  这个文件是**预留**的——如果以后 HddManager 引入了 androidx.core，
+  可以切回 FileProvider 方式做真正的系统分享。
+
+【配置】
+  <cache-path name="logs" path="logs/" />
+
+  允许 FileProvider 暴露 cacheDir/logs/ 目录。
+
+【对应的 AndroidManifest 声明（预留）】
+  <provider
+      android:name="androidx.core.content.FileProvider"
+      android:authorities="${applicationId}.fileprovider"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/file_paths" />
+  </provider>
+
+--- /dev/null
++++ b/packages/apps/HddManager/res/xml/file_paths.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<paths>
++    <cache-path name="logs" path="logs/" />
++</paths>

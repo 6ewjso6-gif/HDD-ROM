@@ -1,0 +1,141 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] 控制中心-HDD磁贴
+
+HDD 风格快捷设置磁贴：硬边斜切 6dp + 圆角 12dp + 双配色（OFF #0A0F1A / ON #2060A0）+ 激活时下边缘能量线 + 图标 + 标签
+
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/qs/hdd/HddTileView.kt
+@@ -0,0 +1,133 @@
++package com.android.systemui.qs.hdd
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.graphics.Path
++import android.graphics.RectF
++import android.view.View
++
++/**
++ * HDD 风格快捷设置磁贴（QSTileView 的自绘替代）
++ *
++ * 设计（来自 HDD 设计需求书）：
++ *   · 硬边斜切（右上角切 6dp）
++ *   · 圆角 12dp（形状柔，节奏快）
++ *   · 双配色：OFF 深蓝 #0A0F1A / ON 青蓝 #2060A0
++ *   · 激活时下边缘能量线
++ *
++ * 尺寸：标准 2x1 磁贴，或 1x1 小磁贴
++ */
++class HddTileView(context: Context) : View(context) {
++
++    companion object {
++        const val BG_OFF = "#0A0F1A"
++        const val BG_ON = "#2060A0"
++        const val LINE = "#003070"
++        const val ICON_ON = "#8FE8FF"
++        const val ICON_OFF = "#5C7A8C"
++    }
++
++    /** 磁贴状态 */
++    var isOn: Boolean = false
++        set(v) { field = v; invalidate() }
++
++    /** 磁贴标签 */
++    var label: String = ""
++    /** 图标资源 id（暂用符号）*/
++    var iconRes: Int = 0
++
++    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
++    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        style = Paint.Style.STROKE
++        strokeWidth = 2f
++    }
++    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val energyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        style = Paint.Style.STROKE
++        strokeCap = Paint.Cap.ROUND
++    }
++    private val path = Path()
++    private val rect = RectF()
++    private var phase = 0f
++    private var animating = false
++
++    init {
++        textPaint.textSize = 13f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor("#E0E0E0")
++        linePaint.color = Color.parseColor(LINE)
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++        val w = width.toFloat()
++        val h = height.toFloat()
++        if (w <= 0 || h <= 0) return
++
++        val d = resources.displayMetrics.density
++        val cut = 6f * d          // 斜切
++        val radius = 12f * d      // 圆角
++
++        // ==== 磁贴形状：圆角 + 右上斜切 ====
++        path.reset()
++        path.moveTo(radius, 0f)
++        path.lineTo(w - cut, 0f)
++        path.lineTo(w, cut)
++        path.lineTo(w, h - radius)
++        path.arcTo(RectF(w - 2 * radius, h - 2 * radius, w, h), 0f, 90f, false)
++        path.lineTo(radius, h)
++        path.arcTo(RectF(0f, h - 2 * radius, 2 * radius, h), 90f, 90f, false)
++        path.lineTo(0f, radius)
++        path.arcTo(RectF(0f, 0f, 2 * radius, 2 * radius), 180f, 90f, false)
++        path.close()
++
++        // 背景
++        bgPaint.color = Color.parseColor(if (isOn) BG_ON else BG_OFF)
++        canvas.drawPath(path, bgPaint)
++
++        // 描边
++        linePaint.strokeWidth = 1.5f * d
++        canvas.drawPath(path, linePaint)
++
++        // ==== 激活时下边缘能量线 ====
++        if (isOn) {
++            energyPaint.strokeWidth = 2.5f * d
++            energyPaint.color = Color.parseColor(ICON_ON)
++            energyPaint.alpha = (180 + 60 * kotlin.math.sin(phase * 2f * Math.PI.toFloat())).toInt()
++            val pad = 3f * d
++            canvas.drawLine(radius, h - pad, w * (0.4f + 0.4f *
++                (0.5f + 0.5f * kotlin.math.sin(phase * 2f * Math.PI.toFloat()))), h - pad, energyPaint)
++        }
++
++        // ==== 图标（左上）====
++        iconPaint.color = Color.parseColor(if (isOn) ICON_ON else ICON_OFF)
++        val iconSize = 20f * d
++        val iconX = 14f * d
++        val iconY = 16f * d
++        // 简单画个圆形占位（实际用 drawable）
++        canvas.drawCircle(iconX + iconSize / 2, iconY + iconSize / 2, iconSize / 2, iconPaint)
++
++        // ==== 标签（左下）====
++        textPaint.color = Color.parseColor(if (isOn) "#FFFFFF" else "#A0A8B8")
++        canvas.drawText(label, 14f * d, h - 12f * d, textPaint)
++    }
++
++    fun startAnimating() {
++        if (animating) return
++        animating = true
++        postOnAnimation(runnable)
++    }
++    fun stopAnimating() { animating = false; removeCallbacks(runnable) }
++    private val runnable = object : Runnable {
++        override fun run() {
++            if (!animating) return
++            phase = (phase + 0.01f) % 1f
++            if (isOn) invalidate()
++            postOnAnimation(this)
++        }
++    }
++    override fun onAttachedToWindow() { super.onAttachedToWindow(); startAnimating() }
++    override fun onDetachedFromWindow() { stopAnimating(); super.onDetachedFromWindow() }
++}

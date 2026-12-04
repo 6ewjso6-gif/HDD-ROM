@@ -1,0 +1,329 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] 遥测服务-每小时上传器
+
+HDD 自建遥测 · 每小时打包上传 NAS
+
+【上传目标】
+  跟 hdd-backup.sh 同一个 NAS：192.168.1.250
+  路径：/mnt/tf/hdd-backup/phone/logs/
+  保留：30 天
+
+【打包格式】
+  hdd-log-20261203-17.zip
+  ├── logcat-20261203-17.log
+  ├── dmesg-20261203-17.log
+  ├── fairy-chat-20261203-17.json
+  └── manifest.json   ← 设备信息 + 文件清单
+
+【manifest.json】
+  有了它，在 NAS 上就能快速定位「哪台设备、什么时间、有哪些日志」。
+  {
+    "hour": "20261203-17",
+    "device": {"model": "HDD-Terminal", "brand": "HDD", "android": "15"},
+    "rom": {"name": "HDD", "version": "1.0"},
+    "files": [...]
+  }
+
+【Fairy 对话导出 —— 关键】
+  ⚠ 不能直接读数据库：
+    · 数据库可能是 WAL 模式，直接读会读到半截事务
+    · Fairy 有自己的编码方式
+  ✓ 正确方式：广播通知 Fairy 导出
+    Intent("com.hdd.fairy.action.EXPORT_CONVERSATIONS")
+    + target_path + since_hour
+    等最多 5 秒
+
+【红线】
+  · NAS 不可达必须静默跳过（不耗流量、不报错）
+  · 上传失败保留本地文件（等下一个整点重试）
+  · Fairy 对话必须通过广播导出，不能直读数据库
+  · 无论成败都清临时 zip（本地 log 保留）
+
+【已知边界】
+  · 上传失败没有重试队列（等下一个整点）
+  · Fairy 侧导出 Receiver 还没写
+
+--- /dev/null
++++ b/system_ext/app/HddTelemetry/src/com/hdd/telemetry/HddLogUploader.java
+@@ -0,0 +1,281 @@
++package com.hdd.telemetry;
++
++import android.content.Context;
++import android.util.Log;
++
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.net.InetAddress;
++import java.text.SimpleDateFormat;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.Date;
++import java.util.List;
++import java.util.Locale;
++import java.util.zip.ZipEntry;
++import java.util.zip.ZipOutputStream;
++
++/**
++ * HDD 日志上传器 —— 每小时打包上传到 NAS
++ *
++ * 【为什么每小时】
++ *   · 太频繁 → 耗电、NAS 频繁写入
++ *   · 太稀疏 → 出问题可能丢数据
++ *   · 1 小时是平衡点（最坏丢 1 小时）
++ *
++ * 【上传什么】
++ *   1. logcat 三层日志（main/system/crash）
++ *   2. dmesg 内核日志
++ *   3. Fairy 对话导出（由 FairyEngine 提供）
++ *   4. HDD 自定义事件
++ *
++ * 【打包格式】
++ *   hdd-log-20261203-17.zip
++ *   ├── logcat-20261203-17.log
++ *   ├── dmesg-20261203-17.log
++ *   ├── fairy-chat-20261203-17.json
++ *   └── manifest.json   ← 包含设备信息/时间范围/文件清单
++ */
++public class HddLogUploader {
++
++    private static final String TAG = "HddTelemetry";
++
++    /** NAS 配置（跟 hdd-backup.sh 一致）*/
++    private static final String NAS_HOST = "192.168.1.250";
++    private static final int NAS_PORT = 22;
++    private static final String NAS_USER = "root";
++    private static final String NAS_PATH = "/mnt/tf/hdd-backup/phone/logs";
++    private static final String SSH_KEY = "/data/local/hdd_backup_key";
++
++    /** NAS 保留 30 天 */
++    private static final int KEEP_DAYS = 30;
++
++    /** 临时打包目录 */
++    private static final String TMP_DIR = "/data/local/hdd/tmp";
++
++    private static final SimpleDateFormat STAMP =
++            new SimpleDateFormat("yyyyMMdd-HH", Locale.US);
++    private static final SimpleDateFormat ISO =
++            new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US);
++
++    private final Context ctx;
++
++    public HddLogUploader(Context ctx) {
++        this.ctx = ctx.getApplicationContext();
++    }
++
++    /**
++     * 执行一次上传
++     * @return true = 成功（或 NAS 不可达，静默跳过）
++     */
++    public boolean uploadNow() {
++        // 1. NAS 可达性检查（不可达就跳过，不耗流量）
++        if (!isNasReachable()) {
++            Log.i(TAG, "NAS 不可达，跳过本次上传");
++            return true;
++        }
++
++        String hour = STAMP.format(new Date());
++        File zip = null;
++        try {
++            // 2. 打包
++            zip = buildPackage(hour);
++            if (zip == null || !zip.exists() || zip.length() == 0) {
++                Log.i(TAG, "没有需要上传的日志");
++                return true;
++            }
++
++            // 3. 上传
++            boolean ok = scpUpload(zip, hour);
++            if (ok) {
++                Log.i(TAG, "上传成功: " + zip.getName() + " (" + zip.length() + " bytes)");
++                // 4. 清理 NAS 上的旧日志
++                cleanupNas(KEEP_DAYS);
++            } else {
++                Log.w(TAG, "上传失败，保留本地文件待下次重试");
++            }
++            return ok;
++        } catch (Exception e) {
++            Log.e(TAG, "上传异常", e);
++            return false;
++        } finally {
++            // 无论成功失败，都清临时 zip（本地 log 文件保留）
++            if (zip != null && zip.exists()) zip.delete();
++        }
++    }
++
++    // ============================================================
++    // NAS 可达性
++    // ============================================================
++    private boolean isNasReachable() {
++        try {
++            InetAddress addr = InetAddress.getByName(NAS_HOST);
++            return addr.isReachable(3000);   // 3 秒超时
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    // ============================================================
++    // 打包
++    // ============================================================
++    private File buildPackage(String hour) throws IOException {
++        File logRoot = new File(HddLogCollector.LOG_ROOT);
++        if (!logRoot.exists()) return null;
++
++        File tmp = new File(TMP_DIR);
++        if (!tmp.exists()) tmp.mkdirs();
++
++        File zip = new File(tmp, "hdd-log-" + hour + ".zip");
++        if (zip.exists()) zip.delete();
++
++        List<String> collected = new ArrayList<>();
++
++        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zip))) {
++            // 1. 本小时的日志文件
++            File[] files = logRoot.listFiles();
++            if (files != null) {
++                for (File f : files) {
++                    if (!f.getName().endsWith(".log")) continue;
++                    // 只传当前小时的（历史小时已经传过了）
++                    if (!f.getName().contains(hour)) continue;
++
++                    addToZip(zos, f, f.getName());
++                    collected.add(f.getName());
++                }
++            }
++
++            // 2. Fairy 对话导出
++            File fairyJson = exportFairyConversations(hour);
++            if (fairyJson != null && fairyJson.exists()) {
++                addToZip(zos, fairyJson, fairyJson.getName());
++                collected.add(fairyJson.getName());
++            }
++
++            // 3. manifest.json
++            String manifest = buildManifest(hour, collected);
++            zos.putNextEntry(new ZipEntry("manifest.json"));
++            zos.write(manifest.getBytes("UTF-8"));
++            zos.closeEntry();
++        }
++
++        return zip;
++    }
++
++    private void addToZip(ZipOutputStream zos, File f, String name) throws IOException {
++        zos.putNextEntry(new ZipEntry(name));
++        try (FileInputStream fis = new FileInputStream(f)) {
++            byte[] buf = new byte[8192];
++            int n;
++            while ((n = fis.read(buf)) > 0) zos.write(buf, 0, n);
++        }
++        zos.closeEntry();
++    }
++
++    /**
++     * 导出 Fairy 对话
++     *
++     * ⚠ 这里必须调用 Fairy 自己的导出接口，不能直接读数据库：
++     *   · 数据库可能是 WAL 模式，直接读会读到半截事务
++     *   · Fairy 有自己的加密/编码方式
++     */
++    private File exportFairyConversations(String hour) {
++        File out = new File(TMP_DIR, "fairy-chat-" + hour + ".json");
++        try {
++            // 通过广播让 Fairy 导出（Fairy 收到后写文件）
++            android.content.Intent intent = new android.content.Intent(
++                    "com.hdd.fairy.action.EXPORT_CONVERSATIONS");
++            intent.putExtra("target_path", out.getAbsolutePath());
++            intent.putExtra("since_hour", hour);
++            ctx.sendBroadcast(intent);
++
++            // 等 Fairy 写完（最多 5 秒）
++            for (int i = 0; i < 50; i++) {
++                if (out.exists() && out.length() > 0) return out;
++                Thread.sleep(100);
++            }
++            Log.w(TAG, "Fairy 导出超时");
++        } catch (Exception e) {
++            Log.w(TAG, "Fairy 导出失败", e);
++        }
++        return null;
++    }
++
++    private String buildManifest(String hour, List<String> files) {
++        StringBuilder sb = new StringBuilder();
++        sb.append("{\n");
++        sb.append("  \"hour\": \"").append(hour).append("\",\n");
++        sb.append("  \"collected_at\": \"").append(ISO.format(new Date())).append("\",\n");
++        sb.append("  \"device\": {");
++        sb.append("\"model\": \"").append(android.os.Build.MODEL).append("\", ");
++        sb.append("\"brand\": \"").append(android.os.Build.BRAND).append("\", ");
++        sb.append("\"android\": \"").append(android.os.Build.VERSION.RELEASE).append("\"}");
++        sb.append(",\n");
++        sb.append("  \"rom\": {");
++        sb.append("\"name\": \"HDD\", ");
++        sb.append("\"version\": \"").append(hddProp("ro.hdd.version", "unknown")).append("\"}");
++        sb.append(",\n");
++        sb.append("  \"files\": [");
++        for (int i = 0; i < files.size(); i++) {
++            if (i > 0) sb.append(", ");
++            sb.append("\"").append(files.get(i)).append("\"");
++        }
++        sb.append("]\n");
++        sb.append("}\n");
++        return sb.toString();
++    }
++
++    private String hddProp(String key, String def) {
++        try {
++            Class<?> c = Class.forName("android.os.SystemProperties");
++            java.lang.reflect.Method m = c.getMethod("get", String.class, String.class);
++            return (String) m.invoke(null, key, def);
++        } catch (Exception e) { return def; }
++    }
++
++    // ============================================================
++    // 上传（scp）
++    // ============================================================
++    private boolean scpUpload(File zip, String hour) {
++        try {
++            // 先在 NAS 上建目录
++            String mkdir = "mkdir -p " + NAS_PATH;
++            exec("ssh -i " + SSH_KEY + " -o StrictHostKeyChecking=no " +
++                    "-o ConnectTimeout=10 -p " + NAS_PORT + " " +
++                    NAS_USER + "@" + NAS_HOST + " '" + mkdir + "'");
++
++            // scp 上传
++            String cmd = "scp -i " + SSH_KEY + " -o StrictHostKeyChecking=no " +
++                    "-o ConnectTimeout=10 -P " + NAS_PORT + " " +
++                    zip.getAbsolutePath() + " " +
++                    NAS_USER + "@" + NAS_HOST + ":" + NAS_PATH + "/";
++            int rc = exec(cmd);
++            return rc == 0;
++        } catch (Exception e) {
++            Log.e(TAG, "scp 失败", e);
++            return false;
++        }
++    }
++
++    /** 清理 NAS 上的旧日志 */
++    private void cleanupNas(int keepDays) {
++        try {
++            String cmd = "find " + NAS_PATH + " -name 'hdd-log-*.zip' " +
++                    "-mtime +" + keepDays + " -delete";
++            exec("ssh -i " + SSH_KEY + " -o StrictHostKeyChecking=no " +
++                    "-o ConnectTimeout=10 -p " + NAS_PORT + " " +
++                    NAS_USER + "@" + NAS_HOST + " '" + cmd + "'");
++        } catch (Exception ignored) {}
++    }
++
++    private int exec(String cmd) {
++        try {
++            Process p = Runtime.getRuntime().exec(new String[]{"sh", "-c", cmd});
++            return p.waitFor();
++        } catch (Exception e) {
++            return -1;
++        }
++    }
++}

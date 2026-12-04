@@ -1,0 +1,157 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] device/polaris: 集成 InstallerX-Revived（替代系统安装器）
+
+【为什么需要】
+  原生 AOSP 安装器只能「用户点确认」，不能静默/批量。
+  InstallerX-Revived（⭐7797，GPL-3.0）能装到系统分区、静默更新、批量装。
+
+【三件事】
+  1. 放 priv-app（PRODUCT_COPY_FILES 到 /system/priv-app/InstallerX/）
+  2. platform 重签（signapk.jar）
+  3. 加权限白名单（漏了开机崩）
+
+【6 项特权权限】
+  INSTALL_PACKAGES / DELETE_PACKAGES / UPDATE_PACKAGES_WITHOUT_USER_ACTION
+  MANAGE_USERS / READ_INSTALL_SESSIONS / CLEAR_APP_PREFERRED_ACTIVITIES
+
+--- /dev/null
++++ b/device/xiaomi/polaris/hdd/docs/InstallerX集成方案.md
+@@ -0,0 +1,138 @@
++# batch23 · 2026-12-03 · InstallerX 默认安装器方案纠正
++
++## 用户三个问题
++
++> ①「他删了之后，小米的应用包管理器跟其他厂商的应用包管理器是怎么做到的？」
++> ②「InstallerX 我该怎么装？」
++> ③「为什么小米他们不用编，咱们这个也需要编，咱们理论上比他们更底层吧？」
++
++---
++
++## ① 厂商怎么做到设为默认
++
++### 我之前的说法（错）
++
++> 「Android 14+ 移除了 `config_defaultInstallerPackage`，
++>   实际通过 `ROLE_INSTALLER` 角色决定」
++
++**不准确。** 查源码后确认：
++
++- `config_defaultInstallerPackage` **仍然存在**，但只是「兜底默认值」
++- `ROLE_INSTALLER` 有，但它是**用户可撤销的角色**，不是系统强制
++- **厂商真正用的：清空竞品的 PreferredActivities**
++
++### 真实实现（InstallerX 源码实证）
++
++`DefaultPrivilegedService.kt` 第 147-200 行：
++
++```kotlin
++override fun setDefaultInstaller(component: ComponentName, enable: Boolean) {
++    // ① 清自己的首选状态
++    clearPackageActivities(component.packageName, userId, ...)
++
++    if (!enable) return
++
++    // ② 定义「安装 APK」的 Intent
++    val actions = arrayOf(
++        Intent.ACTION_VIEW,
++        Intent.ACTION_INSTALL_PACKAGE
++    )
++
++    for (action in actions) {
++        val intent = Intent(action).apply {
++            addCategory(Intent.CATEGORY_DEFAULT)
++            setDataAndType("...test.apk", "application/vnd.android.package-archive")
++        }
++
++        // ③ 查询所有能处理安装 Intent 的应用
++        val list = queryIntentActivities(...)
++
++        // ④ ★ 把每个竞品的首选状态全清掉
++        for (resolveInfo in list) {
++            clearPackageActivities(resolveInfo.activityInfo.packageName, ...)
++        }
++    }
++    // ⑤ 现在只剩自己
++}
++```
++
++### 原理
++
++Android 的「默认应用」本质是 **PreferredActivities 表**：
++- 谁都不能「指定」别人为默认
++- 但**有 `CLEAR_APP_PREFERRED_ACTIVITIES` 权限的可以清空别人的**
++- 清空所有竞品后，唯一的候选就成了默认
++
++**这就是小米/三星/OPPO 包管理器做的事。**
++
++---
++
++## ② InstallerX 怎么装
++
++### 现在想试（普通安装）
++
++直接装 `/sdcard/Download/DSH-Go/InstallerX-Revived-26.11.apk`
++
++装完它自己会提示需要授权，可选：
++- **Shizuku**（需另一台设备或 adb）
++- **Root**（你的旧手机）
++- **系统应用**（要等 ROM 刷完）
++
++### 刷 ROM 后（完整功能）
++
++三件事：
++1. 重签为 platform 签名 → `install-installerx.sh`
++2. 放 priv-app
++3. 加权限白名单（**含 `CLEAR_APP_PREFERRED_ACTIVITIES`**）
++
++做完后 InstallerX 检测到 `isSystemApp=true`，
++会**自动执行 `setDefaultInstaller()`**，无需用户手动设。
++
++---
++
++## ③ 为什么厂商不用编，我们要编
++
++**你的直觉对，但逻辑要反过来：**
++
++| 厂商 | 我们 |
++|---|---|
++| 有自己的**完整应用商店** | ❌ 没有 |
++| 商店本身就是**系统级安装器** | ❌ 原生 AOSP 安装器只能点确认 |
++| 有 `INSTALL_PACKAGES` 权限 | ✅ 平台签名后可以有 |
++| 不需要第三方安装器 | ❌ **需要，因为要装外部 APK** |
++
++**「更底层」需要修正**：
++我们是 ROM，确实比 InstallerX 底层。但**「安装 APK」这个动作必须由某个 App 发起**，即使系统也得有个进程调 `PackageInstaller` API。
++
++**厂商不需要 InstallerX，是因为他们的应用商店就是 InstallerX。**
++
++---
++
++## 关于「本地编译 InstallerX」
++
++**不推荐**，原因：
++
++| 障碍 | 说明 |
++|---|---|
++| `compileSdk 37` | 本地只有 `android-34` 平台包 ❌ |
++| Gradle 9.9.1 | 很新，依赖下载量大 |
++| 29 个 Compose/KMP 依赖 | 其中 miuix-kmp 是非标准仓库 |
++| Kotlin Multiplatform | 构建复杂 |
++
++**更好的做法：直接用官方 APK + platform 重签。**
++
++```bash
++bash patches/batch23-20261203/install-installerx.sh
++```
++
++重签后功能与「自己编译」完全一致，而且——
++**界面是你说的「比他好看的那个」（Miuix KMP，小米 Compose 组件库），保持原样。**
++
++---
++
++## 红线
++
++- **不要本地编译**（compileSdk 37 没有）
++- **可以重签官方 APK**（AGPL-3.0 允许，我们没有修改代码）
++- **`CLEAR_APP_PREFERRED_ACTIVITIES` 是设为默认的关键权限**，别漏
++- **必须 `isSystemApp=true`** 才会触发自动设为默认

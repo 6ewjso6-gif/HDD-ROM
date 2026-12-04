@@ -1,0 +1,285 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] 玻璃效果-TextureSet调参面板
+
+HDD 玻璃调参面板（247 行，照抄 InstallerX 的 Texture Set）
+
+【为什么需要】
+  玻璃（AGSL）有 8 个参数，硬编码改一次要重编一次。
+  有了这个面板，用户在手机上实时拖滑条调，调好了再固化。
+
+【八个参数（对齐 InstallerX Texture Set）】
+  模糊半径    0-200      默认 12
+  噪点        0-0.1      默认 0.015
+  亮度       -1 到 +1    默认 0
+  对比度     -1 到 +1    默认 0
+  饱和度     -1 到 +1    默认 0.05
+  暗化程度    0-1        默认 0.75
+  折射强度    0-0.5      默认 0.12
+  色散强度    0-0.2      默认 0.04
+
+【持久化】
+  全部写 Settings.System（前缀 hdd_glass_），跨进程可读。
+  ROM 侧 SystemUI 读这些值渲染玻璃。
+
+【布局（照抄 InstallerX）】
+  每行：左标题 + 右数值（等宽字体） + 下方滑条 + 底部 1px 分隔线
+  配色：标题 #E0E0E0 / 数值 #008BFF / 分隔线 #1A1A1A
+
+【底部两个按钮】
+  重置 → 恢复所有默认值
+  保存 → Toast 提示（参数本来就在 Settings.System，不需要额外保存动作）
+
+【关键 API】
+  Settings.System.getFloat / putFloat（API 17+）
+  SeekBar 用 0-1000 的整数进度映射浮点范围（精度 0.001）
+
+--- /dev/null
++++ b/packages/SystemUI/src/com/hdd/glass/HddGlassTuningDialog.kt
+@@ -0,0 +1,247 @@
++package com.hdd.glass
++
++import android.app.AlertDialog
++import android.content.Context
++import android.graphics.Color
++import android.provider.Settings
++import android.view.Gravity
++import android.view.View
++import android.view.ViewGroup
++import android.widget.Button
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.SeekBar
++import android.widget.TextView
++import android.widget.Toast
++
++/**
++ * HDD 玻璃调参面板 —— 照抄 InstallerX 的 Texture Set
++ *
++ * 【为什么需要】
++ *   玻璃效果（AGSL）有 8 个参数，硬编码在代码里改一次要重新编译一次。
++ *   有了这个面板，用户可以在手机上实时拖滑条调，调好了再固化到代码。
++ *
++ * 【参数（对齐 InstallerX 的 Texture Set）】
++ *   · Blur Radius      0-200      模糊半径
++ *   · Noise            0-0.1      噪点强度（去色带）
++ *   · Brightness      -1 到 +1    亮度
++ *   · Contrast        -1 到 +1    对比度
++ *   · Saturation      -1 到 +1    饱和度
++ *   · Dim Alpha        0-1        黑玻璃暗化程度
++ *   · Refraction       0-1        折射强度
++ *   · Dispersion       0-0.2      色散强度
++ *
++ * 【布局（参考 InstallerX）】
++ *   每行：标题 + 当前值（右） + 滑条（下）
++ *
++ * 【持久化】
++ *   所有参数存 Settings.System（前缀 hdd_glass_），跨进程可读。
++ *   ROM 侧 SystemUI 读这些值渲染玻璃。
++ */
++class HddGlassTuningDialog(private val ctx: Context) {
++
++    companion object {
++        // Settings.System key
++        const val KEY_BLUR_RADIUS = "hdd_glass_blur_radius"
++        const val KEY_NOISE = "hdd_glass_noise"
++        const val KEY_BRIGHTNESS = "hdd_glass_brightness"
++        const val KEY_CONTRAST = "hdd_glass_contrast"
++        const val KEY_SATURATION = "hdd_glass_saturation"
++        const val KEY_DIM_ALPHA = "hdd_glass_dim_alpha"
++        const val KEY_REFRACTION = "hdd_glass_refraction"
++        const val KEY_DISPERSION = "hdd_glass_dispersion"
++
++        // 默认值（对齐 HddGlassShader 常量）
++        const val DEF_BLUR = 12f
++        const val DEF_NOISE = 0.015f
++        const val DEF_BRIGHTNESS = 0f
++        const val DEF_CONTRAST = 0f
++        const val DEF_SATURATION = 0.05f
++        const val DEF_DIM_ALPHA = 0.75f
++        const val DEF_REFRACTION = 0.12f
++        const val DEF_DISPERSION = 0.04f
++
++        fun getFloat(ctx: Context, key: String, def: Float): Float =
++            Settings.System.getFloat(ctx.contentResolver, key, def)
++
++        fun setFloat(ctx: Context, key: String, value: Float) =
++            Settings.System.putFloat(ctx.contentResolver, key, value)
++
++        /** 读全部参数（供渲染引擎用）*/
++        fun readAll(ctx: Context): HddGlassParams = HddGlassParams(
++            blurRadius = getFloat(ctx, KEY_BLUR_RADIUS, DEF_BLUR),
++            noise = getFloat(ctx, KEY_NOISE, DEF_NOISE),
++            brightness = getFloat(ctx, KEY_BRIGHTNESS, DEF_BRIGHTNESS),
++            contrast = getFloat(ctx, KEY_CONTRAST, DEF_CONTRAST),
++            saturation = getFloat(ctx, KEY_SATURATION, DEF_SATURATION),
++            dimAlpha = getFloat(ctx, KEY_DIM_ALPHA, DEF_DIM_ALPHA),
++            refraction = getFloat(ctx, KEY_REFRACTION, DEF_REFRACTION),
++            dispersion = getFloat(ctx, KEY_DISPERSION, DEF_DISPERSION)
++        )
++    }
++
++    data class HddGlassParams(
++        val blurRadius: Float, val noise: Float,
++        val brightness: Float, val contrast: Float,
++        val saturation: Float, val dimAlpha: Float,
++        val refraction: Float, val dispersion: Float
++    )
++
++    /**
++     * 显示调参面板
++     *
++     * @param onParamChanged 参数变化回调（用于实时预览）
++     */
++    fun show(onParamChanged: ((HddGlassParams) -> Unit)? = null) {
++        val scroll = ScrollView(ctx).apply {
++            setBackgroundColor(Color.parseColor("#000000"))
++        }
++        val root = LinearLayout(ctx).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(16), dp(16), dp(16), dp(24))
++        }
++        scroll.addView(root)
++
++        // 标题
++        root.addView(TextView(ctx).apply {
++            text = "TEXTURE SET"
++            textSize = 18f
++            setTextColor(Color.parseColor("#008BFF"))
++            letterSpacing = 0.15f
++            setPadding(0, 0, 0, dp(4))
++        })
++        root.addView(TextView(ctx).apply {
++            text = "实时调整玻璃参数，调整后立即生效"
++            textSize = 11f
++            setTextColor(Color.parseColor("#999999"))
++            setPadding(0, 0, 0, dp(20))
++        })
++
++        // 八个滑条
++        addSlider(root, scroll, "模糊半径", KEY_BLUR_RADIUS, 0f, 200f, DEF_BLUR) {
++            "%.0f".format(it)
++        }
++        addSlider(root, scroll, "噪点", KEY_NOISE, 0f, 0.1f, DEF_NOISE) {
++            "%.4f".format(it)
++        }
++        addSlider(root, scroll, "亮度", KEY_BRIGHTNESS, -1f, 1f, DEF_BRIGHTNESS) {
++            "%.2f".format(it)
++        }
++        addSlider(root, scroll, "对比度", KEY_CONTRAST, -1f, 1f, DEF_CONTRAST) {
++            "%.2f".format(it)
++        }
++        addSlider(root, scroll, "饱和度", KEY_SATURATION, -1f, 1f, DEF_SATURATION) {
++            "%.2f".format(it)
++        }
++        addSlider(root, scroll, "暗化程度", KEY_DIM_ALPHA, 0f, 1f, DEF_DIM_ALPHA) {
++            "%.2f".format(it)
++        }
++        addSlider(root, scroll, "折射强度", KEY_REFRACTION, 0f, 0.5f, DEF_REFRACTION) {
++            "%.3f".format(it)
++        }
++        addSlider(root, scroll, "色散强度", KEY_DISPERSION, 0f, 0.2f, DEF_DISPERSION) {
++            "%.3f".format(it)
++        }
++
++        // 底部按钮
++        val btns = LinearLayout(ctx).apply {
++            orientation = LinearLayout.HORIZONTAL
++            setPadding(0, dp(24), 0, 0)
++        }
++        btns.addView(makeBtn("重置") { resetAll(); onParamChanged?.invoke(readAll(ctx)) })
++        btns.addView(makeBtn("保存") {
++            Toast.makeText(ctx, "参数已保存", Toast.LENGTH_SHORT).show()
++            onParamChanged?.invoke(readAll(ctx))
++        })
++        root.addView(btns)
++
++        AlertDialog.Builder(ctx)
++            .setView(scroll)
++            .setNegativeButton("关闭", null)
++            .show()
++    }
++
++    // ===== 滑条 =====
++
++    private fun addSlider(
++        parent: LinearLayout, scroll: ScrollView,
++        title: String, key: String,
++        min: Float, max: Float, def: Float,
++        fmt: (Float) -> String
++    ) {
++        // 标题行：左标题 右数值
++        val row = LinearLayout(ctx).apply {
++            orientation = LinearLayout.HORIZONTAL
++            gravity = Gravity.CENTER_VERTICAL
++            setPadding(0, dp(14), 0, dp(4))
++        }
++        row.addView(TextView(ctx).apply {
++            text = title
++            textSize = 14f
++            setTextColor(Color.parseColor("#E0E0E0"))
++            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
++        })
++        val valueTv = TextView(ctx).apply {
++            text = fmt(getFloat(ctx, key, def))
++            textSize = 13f
++            setTextColor(Color.parseColor("#008BFF"))
++            typeface = android.graphics.Typeface.MONOSPACE
++        }
++        row.addView(valueTv)
++        parent.addView(row)
++
++        // 滑条
++        val seek = SeekBar(ctx).apply {
++            this.max = 1000
++            progress = (((getFloat(ctx, key, def) - min) / (max - min)) * 1000).toInt()
++                .coerceIn(0, 1000)
++            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
++                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
++                    if (!fromUser) return
++                    val v = min + (max - min) * (p / 1000f)
++                    setFloat(ctx, key, v)
++                    valueTv.text = fmt(v)
++                }
++                override fun onStartTrackingTouch(sb: SeekBar?) {}
++                override fun onStopTrackingTouch(sb: SeekBar?) {}
++            })
++        }
++        parent.addView(seek, LinearLayout.LayoutParams(
++            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
++        ))
++
++        // 底部细线
++        parent.addView(View(ctx).apply {
++            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
++            setBackgroundColor(Color.parseColor("#1A1A1A"))
++            setPadding(0, dp(8), 0, 0)
++        })
++    }
++
++    private fun makeBtn(text: String, onClick: () -> Unit): Button {
++        return Button(ctx).apply {
++            this.text = text
++            textSize = 14f
++            isAllCaps = false
++            setTextColor(Color.parseColor("#008BFF"))
++            setBackgroundColor(Color.parseColor("#0A0A0A"))
++            setOnClickListener { onClick() }
++            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
++                .apply { setMargins(dp(4), 0, dp(4), 0) }
++        }
++    }
++
++    private fun resetAll() {
++        setFloat(ctx, KEY_BLUR_RADIUS, DEF_BLUR)
++        setFloat(ctx, KEY_NOISE, DEF_NOISE)
++        setFloat(ctx, KEY_BRIGHTNESS, DEF_BRIGHTNESS)
++        setFloat(ctx, KEY_CONTRAST, DEF_CONTRAST)
++        setFloat(ctx, KEY_SATURATION, DEF_SATURATION)
++        setFloat(ctx, KEY_DIM_ALPHA, DEF_DIM_ALPHA)
++        setFloat(ctx, KEY_REFRACTION, DEF_REFRACTION)
++        setFloat(ctx, KEY_DISPERSION, DEF_DISPERSION)
++        Toast.makeText(ctx, "已重置为默认值", Toast.LENGTH_SHORT).show()
++    }
++
++    private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
++}

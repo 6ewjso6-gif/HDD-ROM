@@ -1,0 +1,27 @@
+// 加进 frameworks/av/packages/modules/Bluetooth/system/Android.bp
+
+cc_library_shared {
+    name: "liblhdc",
+    srcs: [
+        "embdrv/lhdc/lhdcdec.cc",
+        "embdrv/lhdc/lhdcenc.cc",
+        "embdrv/lhdc/lhdc_api.cc",
+        "embdrv/lhdc/lhdc_util.cc",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wno-unused-parameter",
+        "-DHAVE_LHDC",
+    ],
+    header_libs: [
+        "libbt_common_headers",
+    ],
+    include_dirs: [
+        "system/embdrv/lhdc",
+    ],
+    shared_libs: [
+        "liblog",
+        "libhidlbase",
+    ],
+    vendor: true,
+}

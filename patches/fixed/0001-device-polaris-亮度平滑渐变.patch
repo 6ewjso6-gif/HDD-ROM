@@ -1,0 +1,57 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] device/polaris: 亮度平滑渐变（overlay 覆盖，不改 frameworks 源码）
+
+【⚠ 这是 0001 的方向纠正版】
+
+【原补丁错在哪】
+  原 0001 试图改 DisplayDeviceConfig.java 里的 4 个常量：
+    DEFAULT_BRIGHTNESS_RAMP_SLOW = 1000
+    DEFAULT_BRIGHTNESS_RAMP_FAST = 200
+    DEFAULT_AMBIENT_DEBOUNCE_MS  = 3000
+    DEFAULT_DIM_RAMP_MS          = 200
+  **这四个常量在 lineage-24.0 源码里根本不存在**，patch 永远 apply 不上。
+
+【真实机制（源码实读确认）】
+  DisplayDeviceConfig.loadBrightnessRampsFromConfigXml():
+    mBrightnessRampFastIncrease = brightnessIntToFloat(
+        mContext.getResources().getInteger(R.integer.config_brightness_ramp_rate_fast));
+    mBrightnessRampSlowIncrease = brightnessIntToFloat(
+        mContext.getResources().getInteger(R.integer.config_brightness_ramp_rate_slow));
+    // config.xml 用同一组值给增/减两个方向
+
+  真实默认值（core/res/res/values/config.xml:514,517）:
+    config_brightness_ramp_rate_fast = 180   ← brightness units per second
+    config_brightness_ramp_rate_slow = 60
+
+【正确做法】
+  改 device overlay：overlay/frameworks/base/core/res/res/values/config.xml
+    加 <integer name="config_brightness_ramp_rate_fast">108</integer>
+    加 <integer name="config_brightness_ramp_rate_slow">24</integer>
+  这是 RRO 标准做法，不动 frameworks/base 一行代码。
+
+【参数含义】
+  单位是「每秒变化的亮度单位数」，越大越快：
+    fast 180 → 108（慢 40%）
+    slow  60 →  24（慢 60%）
+  过渡更柔和，消除阶梯感。
+
+【已知边界】
+  · 只影响非 doze 的亮度过渡
+  · 熄屏前 dim ramp 由另外的配置控制（本次未涉及）
+  · 环境光防抖时长不受此控制，需另找机制
+
+diff --git a/overlay/frameworks/base/core/res/res/values/config.xml b/overlay/frameworks/base/core/res/res/values/config.xml
+--- a/overlay/frameworks/base/core/res/res/values/config.xml
++++ b/overlay/frameworks/base/core/res/res/values/config.xml
+@@ -180,4 +180,11 @@
+         <item>376.2</item>
+         <item>392.9</item>
+     </array>
++
++    <!-- ===== HDD: 亮度平滑渐变（借鉴 Android_Smooth_Dimming 原理）=====
++         原值：fast=180 / slow=60（brightness units per second，越大越快）
++         HDD 调整：放缓到原值的 60% / 40%，让亮度过渡更柔
++         注意：这不是时长（ms），是每秒变化的亮度单位数 -->
++    <integer translatable="false" name="config_brightness_ramp_rate_fast">108</integer>
++    <integer translatable="false" name="config_brightness_ramp_rate_slow">24</integer>
+ </resources>

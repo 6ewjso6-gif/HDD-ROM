@@ -1,0 +1,37 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] Bluetooth: LHDC 从原厂 ROM 提取 so 并注册到 A2DP
+
+【LHDC 是什么】
+  蓝牙音频编解码器 900kbps / 24bit / 96kHz，V5 延迟 30ms
+  对比：SBC 328kbps（AOSP有）/ AAC 256 / aptX HD 576 / LDAC 990 / **LHDC 900（AOSP缺）**
+
+【为什么不能自己实现】
+  LHDC 编码器是 Savitech 专有，开源项目（如 WillyBilly06/LHDC-V5-Decoder）是 ESP32 解码器，
+  不是手机端编码器。必须从原厂 MIUI 12.5 提取 liblhdc*.so。
+
+【步骤】
+  1. adb pull /system/lib64/liblhdc*.so
+  2. 放 device/xiaomi/polaris/proprietary/lib64/
+  3. Android.bp shared_libs: ["liblhdc"]
+  4. Ghidra 反汇编找导出符号，对齐 a2dp_codec_api.h 接口
+  5. 注册到 a2dp_codec_config.cc
+
+【耳机要求】
+  必须双向支持：手机有 codec + 耳机支持 LHDC，否则协商失败退回 AAC。
+
+diff --git a/device.mk b/device.mk
+--- a/device.mk
++++ b/device.mk
+@@ -100,3 +100,12 @@
+ # WiFi
+ PRODUCT_PACKAGES += \
+     TargetWifiOverlay
++
++# ===== LHDC 蓝牙高解析音频（从原厂 MIUI 12.5 提取）=====
++# 原厂路径: /system/lib64/liblhdc*.so
++# 提取命令: adb pull /system/lib64/liblhdcv5.so device/xiaomi/polaris/proprietary/lib64/
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/proprietary/lib64/liblhdcv5.so:$(TARGET_COPY_OUT_SYSTEM)/lib64/liblhdcv5.so
++
++# LHDC 需要蓝牙 HAL 支持，原厂 bluetooth.default.so 已含
++# 若无可用 so，退回 AOSP 默认（SBC/AAC/LDAC）

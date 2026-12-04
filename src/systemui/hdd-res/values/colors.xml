@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HDD 浅色模式（白黄）—— values/ -->
+<resources>
+    <!-- 主色板（浅色）-->
+    <color name="hdd_bg">#FFFDF5E6</color>          <!-- 米白底（不是纯白）-->
+    <color name="hdd_panel">#FFFFF8E7</color>        <!-- 面板 -->
+    <color name="hdd_line">#4DFFD23F</color>         <!-- 边框：#F0D12A 30% -->
+    <color name="hdd_accent">#FFE6A800</color>       <!-- 强调色：深黄（对比够）-->
+    <color name="hdd_text">#FF1A1A1A</color>         <!-- 主文字 -->
+    <color name="hdd_text_dim">#FF6B6B6B</color>     <!-- 次要文字 -->
+    <color name="hdd_tile_off">#FFFFF8E7</color>     <!-- 磁贴关闭 -->
+    <color name="hdd_tile_on">#FFFFF0C0</color>      <!-- 磁贴开启（淡黄）-->
+    <color name="hdd_icon_off">#FF8A8A8A</color>
+    <color name="hdd_icon_on">#FFE6A800</color>
+</resources>

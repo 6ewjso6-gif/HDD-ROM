@@ -1,0 +1,26 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] device/polaris: 隐私净化基线——排除运营商遥测预置件
+
+【目标】切断厂商/运营商遥测（小米/腾讯/友盟/字节）
+
+【手段】PRODUCT_PACKAGES_REMOVE 排除预置件
+
+【注意】这是「别人的」遥测，我们自己的 HddTelemetry 不在此列
+
+diff --git a/device.mk b/device.mk
+--- a/device.mk
++++ b/device.mk
+@@ -100,3 +100,13 @@
+ # WiFi
+ PRODUCT_PACKAGES += \
+     TargetWifiOverlay
++
++
++# ===== HDD: 隐私净化基线（排除运营商遥测预置件）=====
++# 移除的预置件：
++#   · 运营商 OTA / 远程配置
++#   · 小米云服务（不接 GMS 也不需要）
++#   · 广告 SDK 预装
++PRODUCT_PACKAGES_REMOVE += \
++    MiuiCloudService \
++    MiuiAnalytics

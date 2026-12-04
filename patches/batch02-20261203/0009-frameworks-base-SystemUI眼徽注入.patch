@@ -1,0 +1,75 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] SystemUI: 状态栏注入 HDD 眼徽
+
+【注入点】PhoneStatusBarView.onFinishInflate()
+  在原生状态栏 inflate 完成后调用 injectHddEye()
+
+【设计】
+  · 位置：状态栏左侧，START | CENTER_VERTICAL
+  · 左边距 12dp
+  · 三形态（眼徽/环/胶囊）由 HddEyeStatusView 内部切换
+  · 受 HddFeatures.STATUS_ICON_ENABLED 开关控制（默认开）
+
+【为什么在 onFinishInflate 而不是 onAttachedToWindow】
+  onFinishInflate 时布局已就绪但还没 attach，
+  此时 addView 不会触发重复的 requestLayout 风暴。
+
+【幂等保护】
+  if (findViewById(R.id.hdd_eye_status) != null) return;
+  防止重复注入。
+
+【异常兜底】
+  try/catch(Throwable) + Log.w —— 注入失败不影响状态栏本身。
+
+【依赖】
+  需要 R.id.hdd_eye_status 在 SystemUI 的 ids.xml 里声明
+  需要 HddFeatures.isStatusIconEnabled()
+
+【已知边界】
+  · 未接入 HddStatusIconView 的三形态切换（当前只注入眼徽视图）
+  · 未验证与原生左侧图标（通知图标）的布局冲突
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java
+@@ -125,6 +125,40 @@
+         mCutoutSpace = findViewById(R.id.cutout_space_view);
+ 
+         updateResources();
++
++        // ===== HDD: 注入眼徽状态栏视图 =====
++        injectHddEye();
++    }
++
++    /**
++     * HDD 眼徽注入
++     *
++     * 放在状态栏左侧，三形态（眼徽/环/胶囊）由 HddStatusIconView 控制。
++     * 受 HddFeatures.STATUS_ICON_ENABLED 开关控制，默认开。
++     */
++    private void injectHddEye() {
++        if (!HddFeatures.isStatusIconEnabled(getContext())) {
++            return;
++        }
++        if (findViewById(R.id.hdd_eye_status) != null) {
++            return;  // 已注入
++        }
++        try {
++            final com.android.systemui.statusbar.hdd.HddEyeStatusView eye =
++                    new com.android.systemui.statusbar.hdd.HddEyeStatusView(getContext());
++            eye.setId(R.id.hdd_eye_status);
++
++            final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
++                    FrameLayout.LayoutParams.WRAP_CONTENT,
++                    FrameLayout.LayoutParams.WRAP_CONTENT);
++            lp.gravity = android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL;
++            lp.leftMargin = (int) (12 * getResources().getDisplayMetrics().density);
++            eye.setLayoutParams(lp);
++
++            addView(eye);
++        } catch (Throwable t) {
++            android.util.Log.w("HddEye", "inject failed", t);
++        }
+     }
+ 
+     @Override

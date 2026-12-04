@@ -1,0 +1,128 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] 控制中心-HDD背景与亮度条
+
+HDD 控制中心背景：黑底 + 顶部通栏斜切横幅（标题 HDD // CONTROL）+ 底部硬边亮度条（青蓝填充 + 硬边滑块 + 百分比）
+
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/qs/hdd/HddQsBackground.kt
+@@ -0,0 +1,120 @@
++package com.android.systemui.qs.hdd
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.graphics.Path
++import android.view.View
++
++/**
++ * HDD 控制中心背景 + 亮度条
++ *
++ * 设计（HDD 设计文档）：
++ *   · 顶部通栏横幅（斜切 + 大标题）
++ *   · 磁贴区网格
++ *   · 底部亮度条（硬边滑块 + 能量线）
++ */
++class HddQsBackground(context: Context) : View(context) {
++
++    companion object {
++        const val BG = "#000000"
++        const val PANEL = "#0A0F1A"
++        const val LINE = "#003070"
++        const val CYAN = "#8FE8FF"
++        const val GLOW = "#2060A0"
++    }
++
++    var brightness: Float = 0.5f
++        set(v) { field = v.coerceIn(0f, 1f); invalidate() }
++
++    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
++    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val path = Path()
++
++    private var phase = 0f
++    private var animating = false
++
++    init {
++        fillPaint.style = Paint.Style.FILL
++        textPaint.color = Color.parseColor(CYAN)
++        textPaint.textSize = 22f * resources.displayMetrics.scaledDensity
++        textPaint.isFakeBoldText = true
++        textPaint.letterSpacing = 0.15f
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++        val w = width.toFloat()
++        val h = height.toFloat()
++        if (w <= 0 || h <= 0) return
++        val d = resources.displayMetrics.density
++
++        // ==== 全屏黑底 ====
++        canvas.drawColor(Color.parseColor(BG))
++
++        // ==== 顶部通栏（斜切 + 大标题）====
++        val bannerH = 88f * d
++        path.reset()
++        path.moveTo(0f, bannerH)
++        path.lineTo(0f, 0f)
++        path.lineTo(w * 0.72f, 0f)
++        path.lineTo(w * 0.72f - 24f * d, bannerH)   // 斜切收尾
++        path.close()
++        fillPaint.color = Color.parseColor(PANEL)
++        canvas.drawPath(path, fillPaint)
++        linePaint.strokeWidth = 1.5f * d
++        linePaint.color = Color.parseColor(LINE)
++        canvas.drawPath(path, linePaint)
++
++        // 标题 "HDD // CONTROL"
++        canvas.drawText("HDD // CONTROL", 24f * d, 40f * d, textPaint)
++        textPaint.textSize = 11f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor("#5C7A8C")
++        canvas.drawText("SYSTEM TERMINAL v1.0", 24f * d, 62f * d, textPaint)
++
++        // ==== 底部亮度条（硬边滑块 + 能量线）====
++        val barY = h - 72f * d
++        val barH = 32f * d
++        val barLeft = 24f * d
++        val barRight = w - 24f * d
++
++        // 轨道底
++        fillPaint.color = Color.parseColor("#111A24")
++        canvas.drawRect(barLeft, barY, barRight, barY + barH, fillPaint)
++
++        // 进度填充（青蓝渐变 → 用纯色简化）
++        val fillRight = barLeft + (barRight - barLeft) * brightness
++        fillPaint.color = Color.parseColor(GLOW)
++        canvas.drawRect(barLeft, barY, fillRight, barY + barH, fillPaint)
++
++        // 描边
++        linePaint.color = Color.parseColor(LINE)
++        canvas.drawRect(barLeft, barY, barRight, barY + barH, linePaint)
++
++        // 滑块（硬边竖条 + 能量线）
++        val thumbX = fillRight.coerceIn(barLeft + 2f * d, barRight - 2f * d)
++        fillPaint.color = Color.parseColor(CYAN)
++        canvas.drawRect(thumbX - 2f * d, barY - 4f * d, thumbX + 2f * d, barY + barH + 4f * d, fillPaint)
++
++        // 亮度百分比
++        textPaint.textSize = 10f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor("#5C7A8C")
++        canvas.drawText("BRIGHTNESS ${(brightness * 100).toInt()}%", barLeft, barY - 8f * d, textPaint)
++    }
++
++    fun startAnimating() {
++        if (animating) return
++        animating = true
++        postOnAnimation(runnable)
++    }
++    private val runnable = object : Runnable {
++        override fun run() {
++            if (!animating) return
++            phase = (phase + 0.008f) % 1f
++            postOnAnimation(this)
++        }
++    }
++    override fun onDetachedFromWindow() { animating = false; super.onDetachedFromWindow() }
++}

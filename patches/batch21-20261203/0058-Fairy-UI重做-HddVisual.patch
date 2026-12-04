@@ -1,0 +1,213 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] Fairy-UI重做-HddVisual
+
+Fairy UI 重做第一部分：HddVisual 工具类（177 行）
+
+【从 ROM 移植】
+把 hdd-rom/src/hdd-common/HddZzzStyle.kt 的 zzzui 实现移植到 App 侧。
+
+【五个视觉组件】
+① chessboard() —— 棋盘格 BitmapShader
+   CSS 6×6 tile 的 45° 双向渐变 → Android BitmapShader
+   用于对话流面板底纹（zzzui 的电视噪点质感）
+
+② buttonBorder() —— 三层边框 Drawable
+   外层 4dp 黑 + 中层 3dp 彩色 + 内层 1dp 顶部反光
+   这是 ZZZ 按钮的灵魂，用 LayerDrawable 三层 inset 实现
+
+③ rigidSoftPanel() —— 刚柔并济面板
+   三边圆角 14dp + 右上斜切 6dp
+   注意：右上斜切是「刚」，其余三边圆角是「柔」
+
+④ scanlines() —— 扫描线覆盖层
+   每 3dp 一条 1px 白线，alpha 12
+   HDD 终端感（像老 CRT 显示器）
+
+⑤ cornerMarks() —— 四角战术标记
+   四角各画两个 10dp 的 L 形短线
+
+【设计约束】
+  · 所有方法不依赖 Context（用 density 参数传入）
+  · 所有 Drawable 不持有 View 引用（避免内存泄漏）
+  · 棋盘格每次调用都新建 Bitmap（6×6 极小，可忽略）
+
+--- /dev/null
++++ b/packages/apps/Fairy/src/com/hdd/fairy/HddVisual.kt
+@@ -0,0 +1,177 @@
++package com.hdd.fairy
++
++import android.graphics.*
++import android.graphics.drawable.Drawable
++import android.graphics.drawable.GradientDrawable
++
++/**
++ * HDD 视觉工具 —— zzzui 风格的 Android 实现
++ *
++ * 从 hdd-rom/src/hdd-common/HddZzzStyle.kt 移植
++ * （那个是 ROM 用的，这个是 App 用的，逻辑相同）
++ */
++object HddVisual {
++
++    // ===== zzzui 官方配色 =====
++    const val ZZZ_BLUE = 0xFF008BFF.toInt()
++    const val ICE      = 0xFF98EFF0.toInt()
++    const val ELECTRIC = 0xFF2EB6FF.toInt()
++    const val TEXT     = 0xFFE0E0E0.toInt()
++    const val TEXT_DIM = 0xFF999999.toInt()
++    const val PANEL    = 0xFF0A0A0A.toInt()
++    const val LINE     = 0xFF1A1A1A.toInt()
++
++    // ============================================================
++    // ① 棋盘格背景（zzzui 的电视噪点质感）
++    //
++    // CSS: 6×6 tile, 45° 双向 linear-gradient, rgba(255,255,255,0.06)
++    // ============================================================
++    fun chessboard(color: Int = 0x0FFFFFFF): BitmapShader {
++        val size = 6
++        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
++        val c = Canvas(bmp)
++        c.drawColor(Color.TRANSPARENT)
++        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
++        val path = Path().apply {
++            moveTo(0f, 0f); lineTo(size.toFloat(), 0f); lineTo(0f, size.toFloat()); close()
++            moveTo(size.toFloat(), 0f); lineTo(size.toFloat(), size.toFloat()); lineTo(0f, size.toFloat()); close()
++        }
++        c.drawPath(path, p)
++        return BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
++    }
++
++    // ============================================================
++    // ② 三层边框 Drawable（zzzui 的 ZZZ 按钮灵魂）
++    //
++    // 外层 4dp 黑 + 中层 3dp 彩 + 内层 1dp 顶部反光
++    // ============================================================
++    fun buttonBorder(color: Int, radius: Float = 12f): Drawable {
++        val outer = GradientDrawable().apply {
++            setColor(Color.TRANSPARENT)
++            setStroke(4, Color.BLACK)
++            cornerRadius = radius
++        }
++        val mid = GradientDrawable().apply {
++            setColor(Color.TRANSPARENT)
++            setStroke(3, color)
++            cornerRadius = radius - 1
++        }
++        val inner = GradientDrawable().apply {
++            setColor(Color.TRANSPARENT)
++            setStroke(1, 0x33FFFFFF)
++            cornerRadius = radius - 2
++        }
++        return android.graphics.drawable.LayerDrawable(arrayOf(outer, mid, inner)).apply {
++            setLayerInset(0, 0, 0, 0, 0)
++            setLayerInset(1, 4, 4, 4, 4)
++            setLayerInset(2, 7, 7, 7, 7)
++        }
++    }
++
++    // ============================================================
++    // ③ 刚柔并济的面板（三边圆角 + 右上斜切）
++    // ============================================================
++    fun rigidSoftPanel(
++        fill: Int = PANEL,
++        stroke: Int = LINE,
++        radiusDp: Float = 14f,
++        cutDp: Float = 6f,
++        density: Float = 3f
++    ): Drawable {
++        val d = object : Drawable() {
++            private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
++            private val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++                style = Paint.Style.STROKE
++                strokeWidth = density
++            }
++            private val path = Path()
++
++            override fun draw(canvas: Canvas) {
++                val w = bounds.width().toFloat()
++                val h = bounds.height().toFloat()
++                val r = radiusDp * density
++                val cut = cutDp * density
++                path.reset()
++                path.moveTo(r, 0f)
++                path.lineTo(w - cut, 0f)
++                path.lineTo(w, cut)
++                path.lineTo(w, h - r)
++                path.arcTo(RectF(w - 2*r, h - 2*r, w, h), 0f, 90f, false)
++                path.lineTo(r, h)
++                path.arcTo(RectF(0f, h - 2*r, 2*r, h), 90f, 90f, false)
++                path.lineTo(0f, r)
++                path.arcTo(RectF(0f, 0f, 2*r, 2*r), 180f, 90f, false)
++                path.close()
++                p.color = fill
++                canvas.drawPath(path, p)
++                sp.color = stroke
++                canvas.drawPath(path, sp)
++            }
++
++            override fun setAlpha(alpha: Int) { p.alpha = alpha }
++            override fun setColorFilter(cf: ColorFilter?) { p.colorFilter = cf }
++            @Deprecated("Deprecated in Java")
++            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
++        }
++        return d
++    }
++
++    // ============================================================
++    // ④ 扫描线覆盖层（HDD 终端感）
++    // ============================================================
++    fun scanlines(alpha: Int = 12, density: Float = 3f): Drawable {
++        return object : Drawable() {
++            private val p = Paint().apply { color = Color.WHITE; this.alpha = alpha }
++            override fun draw(canvas: Canvas) {
++                val step = (3 * density).toInt().coerceAtLeast(2)
++                var y = 0
++                while (y < bounds.height()) {
++                    canvas.drawRect(
++                        bounds.left.toFloat(), (bounds.top + y).toFloat(),
++                        bounds.right.toFloat(), (bounds.top + y + 1).toFloat(), p
++                    )
++                    y += step
++                }
++            }
++            override fun setAlpha(a: Int) { p.alpha = a }
++            override fun setColorFilter(cf: ColorFilter?) { p.colorFilter = cf }
++            @Deprecated("Deprecated in Java")
++            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
++        }
++    }
++
++    // ============================================================
++    // ⑤ 角标（HDD 四角战术标记）
++    // ============================================================
++    fun cornerMarks(color: Int = ZZZ_BLUE, lenDp: Float = 10f, density: Float = 3f): Drawable {
++        return object : Drawable() {
++            private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++                style = Paint.Style.STROKE
++                strokeWidth = 1.5f * density
++                this.color = color
++            }
++            override fun draw(canvas: Canvas) {
++                val m = 6f * density
++                val L = lenDp * density
++                val w = bounds.width().toFloat()
++                val h = bounds.height().toFloat()
++                // 左上
++                canvas.drawLine(m, m, m + L, m, p)
++                canvas.drawLine(m, m, m, m + L, p)
++                // 右上
++                canvas.drawLine(w - m - L, m, w - m, m, p)
++                canvas.drawLine(w - m, m, w - m, m + L, p)
++                // 左下
++                canvas.drawLine(m, h - m - L, m, h - m, p)
++                canvas.drawLine(m, h - m, m + L, h - m, p)
++                // 右下
++                canvas.drawLine(w - m - L, h - m, w - m, h - m, p)
++                canvas.drawLine(w - m, h - m - L, w - m, h - m, p)
++            }
++            override fun setAlpha(a: Int) { p.alpha = a }
++            override fun setColorFilter(cf: ColorFilter?) { p.colorFilter = cf }
++            @Deprecated("Deprecated in Java")
++            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
++        }
++    }
++}

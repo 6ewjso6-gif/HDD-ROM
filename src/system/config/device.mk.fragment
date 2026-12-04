@@ -1,0 +1,61 @@
+# ============================================================
+# HDD-ROM 预置配置（借鉴 GUUI Apex 同机型实践）
+# 加进 device/xiaomi/polaris/device.mk
+# ============================================================
+
+# ===== ① 品牌标识（全链路替换）=====
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
+    ro.hdd.brand=HDD \
+    ro.hdd.version=1.0 \
+    ro.hdd.device=polaris \
+    ro.modversion=HDD-1.0-22.2 \
+    ro.product.brand=HDD \
+    ro.product.manufacturer=HDD \
+    ro.product.model=HDD-Terminal \
+    ro.build.display.id=HDD-1.0 \
+    persist.sys.device_name=HDD
+
+# ===== ② 国内网络适配 =====
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
+    persist.sys.timezone=Asia/Shanghai
+
+# NTP 改阿里云：frameworks/base/core/res/res/values/config.xml
+#   config_ntpServer = ntp.aliyun.com
+# 连通性校验改小米 204：
+#   config_captive_portal_http_url = http://connect.rom.miui.com/generate_204
+
+# ===== ③ 移除广告/统计 =====
+PRODUCT_PACKAGES -= AdServices
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
+    persist.sys.hdd.privacy.ad_id=0 \
+    persist.sys.hdd.privacy.analytics=0
+
+# ===== ④ 精简预置应用 =====
+PRODUCT_PACKAGES -= \
+    Etar \
+    Recorder \
+    Twelve \
+    Camelot \
+    AudioFX \
+    Profiles
+
+# ===== ⑤ Trebuchet 4×5 =====
+# overlay/res/values/config.xml:
+#   <integer name="config_homeGridRows">4</integer>
+#   <integer name="config_homeGridColumns">5</integer>
+
+# ===== ⑥ 开机音（恢复出厂仍生效）=====
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
+    persist.sys.bootanim.play_sound=1
+
+# ===== ⑦ 音量默认档位 =====
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
+    persist.sys.hdd.volume.steps=15
+
+# ===== ⑧ HDD 自建应用 =====
+PRODUCT_PACKAGES += \
+    HddPushCenter \
+    HddSystemUIEX \
+    HddManager \
+    AuraPlayer \
+    PdfReader

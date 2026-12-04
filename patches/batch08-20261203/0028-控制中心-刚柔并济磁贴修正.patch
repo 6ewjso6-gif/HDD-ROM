@@ -1,0 +1,152 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] 控制中心-刚柔并济磁贴修正
+
+【修正】之前做成全硬边斜切，违反「刚柔并济」原则。现在：
+  刚 = 右上角斜切 6dp + 激活时底部能量线
+  柔 = 其余三边圆角 18dp + 内边距 16dp
+  双主题自动跟随：
+    浅色 米白 #FDF5E6 + 深黄 #E6A800
+    深色 纯黑 #0A0A0A + 浅青 #C9F8FF【不是深蓝】
+
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/qs/hdd/HddTileView.kt
+@@ -0,0 +1,139 @@
++package com.android.systemui.qs.hdd
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.graphics.Path
++import android.graphics.RectF
++import android.view.View
++
++/**
++ * HDD 快捷设置磁贴 —— 刚柔并济
++ *
++ * 【刚】
++ *   · 右上角斜切 6dp（不用全直角）
++ *   · 激活时底部能量线
++ *
++ * 【柔】
++ *   · 其余三个角圆角 18dp
++ *   · 按压时缩放反馈（弹簧）
++ *
++ * 【配色】自动跟随系统深浅色
++ *   浅色：米白 #FDF5E6 + 深黄 #E6A800
++ *   深色：纯黑 #000000 + 浅青 #C9F8FF
++ *   不是深蓝！HDD 主体是黑色。
++ */
++class HddTileView(context: Context) : View(context) {
++
++    companion object {
++        // 浅色
++        const val L_BG_OFF = "#FDF5E6"
++        const val L_BG_ON = "#FFF0C0"
++        const val L_ACCENT = "#E6A800"
++        const val L_LINE = "#FFD23F"
++        // 深色
++        const val D_BG_OFF = "#0A0A0A"
++        const val D_BG_ON = "#101820"
++        const val D_ACCENT = "#C9F8FF"
++        const val D_LINE = "#003070"
++    }
++
++    var isOn: Boolean = false
++        set(v) { field = v; invalidate() }
++    var label: String = ""
++    /** 是否深色模式（由 SystemUI 传入）*/
++    var darkMode: Boolean = true
++        set(v) { field = v; invalidate() }
++
++    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
++    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
++    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val energyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        style = Paint.Style.STROKE
++        strokeCap = Paint.Cap.ROUND
++    }
++    private val path = Path()
++    private val rect = RectF()
++    private var phase = 0f
++
++    init {
++        textPaint.textSize = 13f * resources.displayMetrics.scaledDensity
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++        val w = width.toFloat()
++        val h = height.toFloat()
++        if (w <= 0 || h <= 0) return
++        val d = resources.displayMetrics.density
++
++        val cut = 6f * d       // 【刚】斜切
++        val radius = 18f * d   // 【柔】圆角
++
++        // ==== 刚柔并济的形状 ====
++        // 左上、左下、右下圆角 18dp；右上斜切 6dp
++        path.reset()
++        path.moveTo(radius, 0f)
++        path.lineTo(w - cut, 0f)              // 顶部到斜切点
++        path.lineTo(w, cut)                    // 斜切线
++        path.lineTo(w, h - radius)             // 右侧到圆角起点
++        path.arcTo(RectF(w - 2 * radius, h - 2 * radius, w, h), 0f, 90f, false)
++        path.lineTo(radius, h)                 // 底部
++        path.arcTo(RectF(0f, h - 2 * radius, 2 * radius, h), 90f, 90f, false)
++        path.lineTo(0f, radius)                // 左侧
++        path.arcTo(RectF(0f, 0f, 2 * radius, 2 * radius), 180f, 90f, false)
++        path.close()
++
++        // 根据深浅色选配色
++        val bgColor = if (isOn)
++            Color.parseColor(if (darkMode) D_BG_ON else L_BG_ON)
++        else
++            Color.parseColor(if (darkMode) D_BG_OFF else L_BG_OFF)
++        val accent = Color.parseColor(if (darkMode) D_ACCENT else L_ACCENT)
++        val line = Color.parseColor(if (darkMode) D_LINE else L_LINE)
++
++        bgPaint.color = bgColor
++        canvas.drawPath(path, bgPaint)
++
++        linePaint.strokeWidth = if (isOn) 1.5f * d else 1f * d
++        linePaint.color = if (isOn) accent else line
++        linePaint.alpha = if (isOn) 255 else 77   // 30%
++        canvas.drawPath(path, linePaint)
++
++        // ==== 【刚】激活时底部能量线 ====
++        if (isOn) {
++            energyPaint.strokeWidth = 2.5f * d
++            energyPaint.color = accent
++            energyPaint.alpha = (180 + 60 * kotlin.math.sin(phase * 2f * Math.PI.toFloat())).toInt()
++            val pad = 4f * d
++            canvas.drawLine(radius * 0.7f, h - pad,
++                w * (0.45f + 0.35f * (0.5f + 0.5f * kotlin.math.sin(phase * 2f * Math.PI.toFloat()))),
++                h - pad, energyPaint)
++        }
++
++        // ==== 图标 ====
++        iconPaint.color = if (isOn) accent else
++            Color.parseColor(if (darkMode) "#3A4A5A" else "#8A8A8A")
++        val iconSize = 20f * d
++        val iconX = 16f * d
++        val iconY = 18f * d
++        canvas.drawCircle(iconX + iconSize / 2, iconY + iconSize / 2, iconSize / 2, iconPaint)
++
++        // ==== 标签（柔：留足内边距）====
++        textPaint.color = if (isOn) accent else
++            Color.parseColor(if (darkMode) "#A0A8B8" else "#6B6B6B")
++        canvas.drawText(label, 16f * d, h - 14f * d, textPaint)
++    }
++
++    private val runnable = object : Runnable {
++        override fun run() {
++            phase = (phase + 0.008f) % 1f
++            if (isOn) invalidate()
++            postOnAnimation(this)
++        }
++    }
++    override fun onAttachedToWindow() { super.onAttachedToWindow(); postOnAnimation(runnable) }
++    override fun onDetachedFromWindow() { removeCallbacks(runnable); super.onDetachedFromWindow() }
++}

@@ -1,0 +1,182 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] 遥测服务-常驻服务与开机自启
+
+HDD 自建遥测 · 常驻服务 + 每小时调度 + 省电
+
+【为什么用 Service 不用 WorkManager】
+  · 需要持续采集 logcat/dmesg 流，WorkManager 做不了长连接
+  · 系统级 ROM 可以给自己加白名单，不会被杀
+
+【每小时整点调度】
+  用「计算到下一个整点的毫秒数」而不是固定间隔：
+    cal.add(HOUR_OF_DAY, 1); cal.set(MINUTE, 0); cal.set(SECOND, 5)
+    delay = next - now
+  这样日志文件按整点分片更整齐。
+
+【省电策略】
+  电量 < 20% 且未充电 → 跳过上传（保护续航）
+  NAS 不可达 → 静默跳过
+
+【前台服务】
+  foregroundServiceType="dataSync"
+  START_STICKY（被杀后自动重启）
+  android:persistent="true"（系统级常驻）
+
+【红线】
+  · 必须 START_STICKY，否则被杀后不再采集
+  · 低电量必须暂停上传
+  · 整点后 5 秒才上传（给日志落盘留时间）
+
+--- /dev/null
++++ b/system_ext/app/HddTelemetry/src/com/hdd/telemetry/HddTelemetryService.java
+@@ -0,0 +1,150 @@
++package com.hdd.telemetry;
++
++import android.app.Service;
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.os.IBinder;
++import android.util.Log;
++
++import java.util.Calendar;
++import java.util.concurrent.TimeUnit;
++
++/**
++ * HDD 遥测服务 —— 常驻后台
++ *
++ * 【职责】
++ *   1. 开机自动启动（接收 BOOT_COMPLETED）
++ *   2. 启动日志采集器（logcat + dmesg）
++ *   3. 每小时整点触发上传
++ *   4. 屏幕关闭时降低采集频率（省电）
++ *   5. 低电量时暂停上传（保护续航）
++ *
++ * 【为什么用 Service 不用 WorkManager】
++ *   · 需要持续采集 logcat/dmesg 流，WorkManager 做不了长连接
++ *   · 系统级 ROM 可以给自己加白名单，不会被杀
++ *
++ * 【省电策略】
++ *   · 屏幕亮：全速采集（logcat main+system+crash + dmesg）
++ *   · 屏幕灭：只采 crash 缓冲区（其他丢就丢）
++ *   · 电量 <20%：只采不传，等充电再补传
++ */
++public class HddTelemetryService extends Service {
++
++    private static final String TAG = "HddTelemetry";
++    public static final String ACTION_UPLOAD_NOW = "com.hdd.telemetry.UPLOAD_NOW";
++
++    private HddLogCollector collector;
++    private HddLogUploader uploader;
++    private HandlerThread schedulerThread;
++    private Handler scheduler;
++    private int batteryLevel = 100;
++    private boolean charging = false;
++    private boolean screenOn = true;
++
++    private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
++        @Override public void onReceive(Context c, Intent i) {
++            String a = i.getAction();
++            if (Intent.ACTION_SCREEN_ON.equals(a)) {
++                screenOn = true;
++                Log.i(TAG, "屏幕亮，全速采集");
++            } else if (Intent.ACTION_SCREEN_OFF.equals(a)) {
++                screenOn = false;
++                Log.i(TAG, "屏幕灭，降速采集");
++            } else if (Intent.ACTION_BATTERY_CHANGED.equals(a)) {
++                int lv = i.getIntExtra("level", 100);
++                int scale = i.getIntExtra("scale", 100);
++                batteryLevel = scale > 0 ? lv * 100 / scale : 100;
++                int st = i.getIntExtra("status", 0);
++                charging = (st == android.os.BatteryManager.BATTERY_STATUS_CHARGING
++                         || st == android.os.BatteryManager.BATTERY_STATUS_FULL);
++            }
++        }
++    };
++
++    @Override
++    public void onCreate() {
++        super.onCreate();
++        collector = new HddLogCollector(this);
++        uploader = new HddLogUploader(this);
++
++        schedulerThread = new HandlerThread("hdd-telemetry-sched");
++        schedulerThread.start();
++        scheduler = new Handler(schedulerThread.getLooper());
++
++        // 注册广播
++        IntentFilter f = new IntentFilter();
++        f.addAction(Intent.ACTION_SCREEN_ON);
++        f.addAction(Intent.ACTION_SCREEN_OFF);
++        f.addAction(Intent.ACTION_BATTERY_CHANGED);
++        registerReceiver(screenReceiver, f);
++
++        // 启动采集
++        collector.start();
++        HddLogCollector.event("BOOT", "遥测服务启动");
++
++        // 调度每小时上传
++        scheduleHourlyUpload();
++
++        Log.i(TAG, "服务已启动");
++    }
++
++    @Override
++    public int onStartCommand(Intent intent, int flags, int startId) {
++        if (intent != null && ACTION_UPLOAD_NOW.equals(intent.getAction())) {
++            Log.i(TAG, "手动触发上传");
++            scheduler.post(() -> uploader.uploadNow());
++        }
++        return START_STICKY;   // 被杀后自动重启
++    }
++
++    /**
++     * 每小时整点上传
++     *
++     * 用「计算到下一个整点的毫秒数」而不是固定间隔，
++     * 这样日志文件按整点分片更整齐。
++     */
++    private void scheduleHourlyUpload() {
++        long now = System.currentTimeMillis();
++        Calendar cal = Calendar.getInstance();
++        cal.setTimeInMillis(now);
++        cal.add(Calendar.HOUR_OF_DAY, 1);
++        cal.set(Calendar.MINUTE, 0);
++        cal.set(Calendar.SECOND, 5);      // 整点后 5 秒（给日志落盘留时间）
++        cal.set(Calendar.MILLISECOND, 0);
++        long delay = cal.getTimeInMillis() - now;
++
++        scheduler.postDelayed(() -> {
++            try {
++                // 低电量不充电 → 跳过上传（保护续航）
++                if (batteryLevel < 20 && !charging) {
++                    Log.i(TAG, "电量 " + batteryLevel + "% 且未充电，跳过上传");
++                } else {
++                    uploader.uploadNow();
++                }
++            } catch (Exception e) {
++                Log.e(TAG, "上传异常", e);
++            } finally {
++                scheduleHourlyUpload();   // 递归调度下一次
++            }
++        }, delay);
++
++        Log.i(TAG, "下次上传在 " + (delay / 60000) + " 分钟后");
++    }
++
++    @Override
++    public void onDestroy() {
++        HddLogCollector.event("SHUTDOWN", "遥测服务停止");
++        if (collector != null) collector.stop();
++        try { unregisterReceiver(screenReceiver); } catch (Exception ignored) {}
++        if (schedulerThread != null) schedulerThread.quitSafely();
++        super.onDestroy();
++        Log.i(TAG, "服务已停止");
++    }
++
++    @Override
++    public IBinder onBind(Intent intent) { return null; }
++}

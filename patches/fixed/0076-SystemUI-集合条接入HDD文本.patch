@@ -1,0 +1,39 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] SystemUI: 集合条接入 HDD 文本（改 BundleInteractor）
+
+【改了什么】
+  BundleInteractor.summaryText 从 `repository.summaryText`（原生「N notifications」）
+  改成动态调用 `HddBundleText.summary(numberOfChildren)`。
+
+【效果】
+  多条通知收缩时，集合条显示：
+    标题：已接入委托网络
+    摘要：3 项待处理
+
+  N 随真实通知条数变化。
+
+【为什么改这里而不是改 strings.xml】
+  strings.xml 是全局的，改标题会连别的界面一起变。
+  改 BundleInteractor 只影响通知集合条这一处，精准。
+
+【依赖】
+  需要 HddBundleText.kt（补丁 0075）
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/domain/interactor/BundleInteractor.kt b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/domain/interactor/BundleInteractor.kt
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/domain/interactor/BundleInteractor.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/domain/interactor/BundleInteractor.kt
+@@ -57,7 +57,13 @@
+     val titleText: Int
+         get() = repository.titleText
+ 
+-    val summaryText: String? = repository.summaryText
++    // ===== HDD: 集合条文本改成「已接入委托网络 · N 项待处理」=====
++    // 原生是「N notifications」，HDD 用游戏叙事语言。
++    // N 来自 repository.numberOfChildren，是真实收缩条数。
++    val summaryText: String?
++        get() = com.android.systemui.statusbar.notification.row.hdd.HddBundleText.summary(
++            repository.numberOfChildren ?: 0
++        )
+ 
+     val numberOfChildren: Int?
+         get() = repository.numberOfChildren

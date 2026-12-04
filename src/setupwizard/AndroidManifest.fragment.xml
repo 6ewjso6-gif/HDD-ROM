@@ -1,0 +1,15 @@
+<!-- HDD 设置向导（替代 LineageOS SetupWizard） -->
+<activity
+    android:name=".HddSetupWizardActivity"
+    android:exported="true"
+    android:excludeFromRecents="true"
+    android:launchMode="singleTask"
+    android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+    <intent-filter android:priority="100">
+        <action android:name="android.intent.action.MAIN" />
+        <action android:name="android.intent.action.DEVICE_INITIALIZATION_WIZARD" />
+        <category android:name="android.intent.category.HOME" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.SETUP_WIZARD" />
+    </intent-filter>
+</activity>

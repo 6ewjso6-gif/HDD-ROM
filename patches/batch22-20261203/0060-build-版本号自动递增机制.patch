@@ -1,0 +1,129 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] build: 版本号自动递增机制（修复 update vs reinstall）
+
+【问题】
+  Fairy / 绳网的 AndroidManifest.xml 里一直写着 android:versionCode="1"，
+  我从前只改文件名（v0.54 → v0.55），从没改过 versionCode。
+
+【后果】
+  Android 判断「更新」还是「重装」的唯一依据是 versionCode：
+    新 code > 已安装 → 更新（可静默覆盖）
+    新 code == 已安装 → 重装（要求卸载确认）
+
+【方案】
+  versionCode 编码 MMDDHHNN（月/日/时/该小时序号），如 12031801 = 12月03日18点第01次构建
+  天然单调递增，能看出构建时间，同小时多次构建自动 +1
+
+【产物】
+  bump_version.py 放到 device/xiaomi/polaris/hdd/tools/
+
+--- /dev/null
++++ b/device/xiaomi/polaris/hdd/tools/bump_version.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python3
++"""
++HDD 版本号自动递增工具
++
++【为什么需要】
++  Android 判断「更新」还是「重装」的唯一依据是 versionCode。
++  如果 versionCode 没变，InstallerX / 系统包安装器会认为
++  是「同一版本重装」，要求用户确认卸载重装，而不是静默更新。
++
++  versionName 是给人看的（0.55），versionCode 是给系统看的（整数）。
++  两者必须同步递增。
++
++【versionCode 编码规则】
++  格式：MMDDHHNN
++    MM  月
++    DD  日
++    HH  时
++    NN  该小时内的序号（01-99）
++
++  例：12031855 = 12月03日 18:55
++      12031856 = 同一小时第二次构建
++
++  这样天然单调递增，也能看出构建时间。
++
++用法：
++  python3 bump_version.py <manifest路径> [--set-code N] [--set-name X]
++"""
++import re, sys, os, datetime
++
++def read_version(manifest):
++    s = open(manifest, encoding='utf-8').read()
++    code = re.search(r'android:versionCode="(\d+)"', s)
++    name = re.search(r'android:versionName="([^"]+)"', s)
++    return (int(code.group(1)) if code else 0,
++            name.group(1) if name else "0")
++
++def gen_code():
++    now = datetime.datetime.now()
++    return int(now.strftime("%m%d%H")) * 100 + 1
++
++def bump(manifest, set_code=None, set_name=None):
++    s = open(manifest, encoding='utf-8').read()
++    old_code, old_name = read_version(manifest)
++
++    # 计算新 versionCode
++    if set_code is not None:
++        new_code = set_code
++    else:
++        base = int(datetime.datetime.now().strftime("%m%d%H")) * 100
++        # 如果旧 code 已经在这个小时或更晚，就 +1
++        if old_code >= base:
++            new_code = old_code + 1
++        else:
++            new_code = base + 1
++
++    # 计算新 versionName
++    if set_name is not None:
++        new_name = set_name
++    else:
++        # 自动 +0.01
++        try:
++            parts = old_name.split('.')
++            major = int(parts[0])
++            minor = int(parts[1]) if len(parts) > 1 else 0
++            new_name = f"{major}.{minor + 1}"
++        except:
++            new_name = old_name
++
++    # 替换
++    s = re.sub(r'android:versionCode="\d+"',
++               f'android:versionCode="{new_code}"', s)
++    s = re.sub(r'android:versionName="[^"]+"',
++               f'android:versionName="{new_name}"', s)
++
++    open(manifest, 'w', encoding='utf-8').write(s)
++
++    print(f"  versionCode: {old_code} → {new_code}")
++    print(f"  versionName: {old_name} → {new_name}")
++    return new_code, new_name
++
++if __name__ == "__main__":
++    if len(sys.argv) < 2:
++        print(__doc__)
++        sys.exit(1)
++
++    manifest = sys.argv[1]
++    if not os.path.exists(manifest):
++        print(f"❌ 文件不存在: {manifest}")
++        sys.exit(1)
++
++    set_code = None
++    set_name = None
++    i = 2
++    while i < len(sys.argv):
++        if sys.argv[i] == '--set-code':
++            set_code = int(sys.argv[i+1]); i += 2
++        elif sys.argv[i] == '--set-name':
++            set_name = sys.argv[i+1]; i += 2
++        elif sys.argv[i] == '--show':
++            c, n = read_version(manifest)
++            print(f"  versionCode={c} versionName={n}")
++            sys.exit(0)
++        else:
++            i += 1
++
++    print(f"递增 {manifest}")
++    bump(manifest, set_code, set_name)

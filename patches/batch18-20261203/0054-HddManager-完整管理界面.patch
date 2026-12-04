@@ -1,0 +1,258 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] HddManager: 完整管理界面（替代只有骨架的版本）
+
+HddManager 主界面 —— HDD 定制项的统一入口。
+
+【之前的问题】
+batch06 的 HddManagerApp.kt 只有 76 行骨架（开关定义 + 默认值初始化），
+没有界面。用户打开 App 看到空白。
+
+【现在的界面结构】
+  ┌─────────────────────────────┐
+  │ H.D.D. TERMINAL             │  ← 22sp 字距 0.15
+  │ HOLLOW DEEP DIVE SYSTEM     │
+  ├─────────────────────────────┤
+  │ 系统外观                     │
+  │   通知横幅          [开关]   │  默认关
+  │   状态栏图标形态  [眼徽]     │  三形态循环
+  │   液态玻璃效果      [开关]   │  默认关
+  ├─────────────────────────────┤
+  │ 交互                         │
+  │   音量档位        [15档]     │  7/15/30 循环
+  ├─────────────────────────────┤
+  │ 隐私                         │
+  │   遥测禁止名单      [开关]   │  默认开
+  │   分应用设备伪装    [开关]   │  默认关
+  ├─────────────────────────────┤
+  │ 自诊断                       │
+  │   实时日志采集      [开关]   │  默认开
+  │   每小时上传NAS     [开关]   │  默认开
+  ├─────────────────────────────┤
+  │ 工具                         │
+  │   [立即上传日志]             │
+  │   [清理过期日志]             │
+  └─────────────────────────────┘
+
+【设计要点】
+  · 配色用 zzzui 官方：标题 #E0E0E0 / 分组标题 #008BFF ZZZ蓝 / 说明 #999999
+  · 分隔线 #1A1A1A（暗色，不抢视线）
+  · 开关直接写 Settings.System，跨进程可读
+  · 所有开关默认值符合「先看原生」原则
+
+【红线】
+  · 所有开关写 Settings.System，不能用 SharedPreferences（跨进程读不到）
+  · 默认值必须符合 HddFeatures 里定义的 DEFAULT_OFF/DEFAULT_ON
+  · 遥测禁止名单默认 ON（这是隐私保护，开了才有用）
+  · 其他全部默认 OFF（先看原生）
+
+--- /dev/null
++++ b/packages/apps/HddManager/src/com/hdd/manager/HddManagerActivity.kt
+@@ -0,0 +1,208 @@
++package com.hdd.manager
++
++import android.app.Activity
++import android.os.Bundle
++import android.provider.Settings
++import android.view.Gravity
++import android.view.View
++import android.view.ViewGroup
++import android.widget.*
++
++/**
++ * HddManager 主界面 —— HDD 定制项的统一入口
++ *
++ * 设计（参考 zzzui 的 list 卡片 + 刚柔并济）：
++ *   顶部：H.D.D. 标题 + 版本
++ *   分组：系统外观 / 交互 / 声音 / 隐私 / 实验性
++ *   每项：标题 + 说明 + 开关
++ *
++ * 所有开关默认关闭（用户要求先看原生）。
++ */
++class HddManagerActivity : Activity() {
++
++    private lateinit var container: LinearLayout
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        setTitle("H.D.D. 定制")
++
++        val scroll = ScrollView(this)
++        container = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(16), dp(16), dp(16), dp(32))
++        }
++        scroll.addView(container)
++        setContentView(scroll)
++
++        buildUI()
++    }
++
++    private fun buildUI() {
++        // ===== 顶部标题 =====
++        container.addView(TextView(this).apply {
++            text = "H.D.D. TERMINAL"
++            textSize = 22f
++            setTextColor(0xFFE0E0E0.toInt())
++            letterSpacing = 0.15f
++            setPadding(0, dp(8), 0, dp(4))
++        })
++        container.addView(TextView(this).apply {
++            text = "HOLLOW DEEP DIVE SYSTEM · HDD 1.0"
++            textSize = 11f
++            setTextColor(0xFF7A9AB8.toInt())
++            letterSpacing = 0.08f
++            setPadding(0, 0, 0, dp(24))
++        })
++
++        // ===== 分组：系统外观 =====
++        section("系统外观")
++        toggle("通知横幅", "关闭时用系统原生横幅", HddFeatures.BANNER_ENABLED, HddFeatures.DEFAULT_OFF)
++        listPref("状态栏图标形态", "眼徽 / 圆环 / 胶囊",
++            arrayOf("眼徽（HDD 原创）", "圆环", "胶囊"),
++            HddFeatures.EYE_FORM, 0)
++        toggle("液态玻璃效果", "开启后使用 AGSL 玻璃（更耗电）",
++            HddFeatures.GLASS_ENABLED, HddFeatures.DEFAULT_OFF)
++
++        // ===== 分组：交互 =====
++        section("交互")
++        listPref("音量档位", "7 / 15 / 30 档",
++            arrayOf("7 档", "15 档（默认）", "30 档"),
++            HddFeatures.VOLUME_STEPS, 1)
++
++        // ===== 分组：隐私 =====
++        section("隐私")
++        toggle("遥测禁止名单", "拦截运营商/广告遥测",
++            HddFeatures.TELEMETRY_BLOCK, HddFeatures.DEFAULT_ON)
++        toggle("分应用设备伪装", "按应用伪装机型/DPI/AndroidID",
++            HddFeatures.SPOOF_ENABLED, HddFeatures.DEFAULT_OFF)
++
++        // ===== 分组：遥测（自己的）=====
++        section("自诊断")
++        toggle("实时日志采集", "logcat + dmesg，本地存 7 天",
++            "hdd_telemetry_enabled", HddFeatures.DEFAULT_ON)
++        toggle("每小时上传 NAS", "打包上传到 192.168.1.250",
++            "hdd_telemetry_upload", HddFeatures.DEFAULT_ON)
++
++        // ===== 底部：查看日志入口 =====
++        section("工具")
++        button("立即上传日志") {
++            runCatching {
++                sendBroadcast(android.content.Intent("com.hdd.telemetry.UPLOAD_NOW")
++                    .setPackage("com.hdd.telemetry"))
++                Toast.makeText(this, "已触发上传", Toast.LENGTH_SHORT).show()
++            }
++        }
++        button("清理过期日志") {
++            runCatching {
++                val dir = java.io.File("/data/local/hdd/logs")
++                val cutoff = System.currentTimeMillis() - 7L*24*3600*1000
++                var n = 0
++                dir.listFiles()?.forEach { if (it.lastModified() < cutoff && it.delete()) n++ }
++                Toast.makeText(this, "清理了 $n 个文件", Toast.LENGTH_SHORT).show()
++            }
++        }
++    }
++
++    // ===== UI 构建辅助 =====
++
++    private fun section(title: String) {
++        container.addView(TextView(this).apply {
++            text = title
++            textSize = 13f
++            setTextColor(0xFF008BFF.toInt())   // ZZZ 蓝
++            letterSpacing = 0.08f
++            setPadding(0, dp(24), 0, dp(8))
++        })
++    }
++
++    private fun toggle(title: String, summary: String, key: String, defaultOn: Boolean) {
++        val row = LinearLayout(this).apply {
++            orientation = LinearLayout.HORIZONTAL
++            gravity = Gravity.CENTER_VERTICAL
++            setPadding(0, dp(12), 0, dp(12))
++        }
++        val texts = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
++        }
++        texts.addView(TextView(this).apply {
++            text = title; textSize = 15f; setTextColor(0xFFE0E0E0.toInt())
++        })
++        texts.addView(TextView(this).apply {
++            text = summary; textSize = 12f; setTextColor(0xFF999999.toInt())
++            setPadding(0, dp(2), 0, 0)
++        })
++        row.addView(texts)
++
++        val sw = Switch(this).apply {
++            val cur = Settings.System.getInt(contentResolver, key, if (defaultOn) 1 else 0)
++            isChecked = cur == 1
++            setOnCheckedChangeListener { _, checked ->
++                Settings.System.putInt(contentResolver, key, if (checked) 1 else 0)
++            }
++        }
++        row.addView(sw)
++        container.addView(row)
++
++        // 分隔线
++        container.addView(View(this).apply {
++            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
++            setBackgroundColor(0xFF1A1A1A.toInt())
++        })
++    }
++
++    private fun listPref(title: String, summary: String, entries: Array<String>, key: String, def: Int) {
++        val row = LinearLayout(this).apply {
++            orientation = LinearLayout.HORIZONTAL
++            gravity = Gravity.CENTER_VERTICAL
++            setPadding(0, dp(12), 0, dp(12))
++        }
++        val texts = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
++        }
++        texts.addView(TextView(this).apply {
++            text = title; textSize = 15f; setTextColor(0xFFE0E0E0.toInt())
++        })
++        texts.addView(TextView(this).apply {
++            text = summary; textSize = 12f; setTextColor(0xFF999999.toInt())
++            setPadding(0, dp(2), 0, 0)
++        })
++        row.addView(texts)
++
++        val current = Settings.System.getInt(contentResolver, key, def)
++        val btn = Button(this).apply {
++            text = entries.getOrElse(current) { entries[0] }
++            textSize = 13f
++            setOnClickListener {
++                val next = (current + 1) % entries.size
++                Settings.System.putInt(contentResolver, key, next)
++                text = entries[next]
++                Toast.makeText(context, "已切换到 ${entries[next]}", Toast.LENGTH_SHORT).show()
++            }
++        }
++        row.addView(btn)
++        container.addView(row)
++
++        container.addView(View(this).apply {
++            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
++            setBackgroundColor(0xFF1A1A1A.toInt())
++        })
++    }
++
++    private fun button(text: String, onClick: () -> Unit) {
++        container.addView(Button(this).apply {
++            this.text = text
++            textSize = 14f
++            isAllCaps = false
++            setBackgroundColor(0xFF0A0A0A.toInt())
++            setTextColor(0xFF008BFF.toInt())
++            setOnClickListener { onClick() }
++            layoutParams = LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
++            ).apply { setMargins(0, dp(8), 0, 0) }
++        })
++    }
++
++    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
++}

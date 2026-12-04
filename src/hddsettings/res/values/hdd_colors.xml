@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 浅色主题（默认） -->
+    <color name="hdd_card_bg_light">#FFFFFFFF</color>
+    <color name="hdd_page_bg_light">#FFF5F5F5</color>
+    <color name="hdd_accent_light">#FFE6A800</color>
+    <color name="hdd_text_light">#FF1A1A1A</color>
+    <color name="hdd_text_secondary_light">#FF8A8A8A</color>
+
+    <!-- 深色主题 -->
+    <color name="hdd_card_bg_dark">#FF141414</color>
+    <color name="hdd_page_bg_dark">#FF000000</color>
+    <color name="hdd_accent_dark">#FFFFD23F</color>
+    <color name="hdd_text_dark">#FFFFFFFF</color>
+    <color name="hdd_text_secondary_dark">#FFAAAAAA</color>
+</resources>

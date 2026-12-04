@@ -1,0 +1,30 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] inputflinger: HDD 边缘防误触（InputReader 层）
+
+【为什么必须是 InputReader 层】
+  App 层拦不住系统手势（返回/多任务），必须在 InputReader 拦截
+
+【拦截什么】
+  · TAP / TAP_DRAG 在边缘带内 → 丢弃
+  · SWIPE / FREEFORM / PINCH / 多点触控 → 放行
+  · 触控笔 → 永远放行
+
+【参数】persist.hdd.edgeguard.* 默认 ratio 0.035
+
+diff --git a/services/inputflinger/Android.bp b/services/inputflinger/Android.bp
+--- a/services/inputflinger/Android.bp
++++ b/services/inputflinger/Android.bp
+@@ -294,3 +294,13 @@
+         "statslog_inputflinger.cpp",
+     ],
+ }
++
++// ===== HDD: 边缘防误触 =====
++// 新增源文件 HddEdgeGuard.cpp（InputReader 层拦截边缘 TAP/TAP_DRAG）
++cc_library_shared {
++    name: "libhdd_edgeguard",
++    defaults: ["libinputflinger_defaults"],
++    srcs: ["HddEdgeGuard.cpp"],
++    shared_libs: ["libbase", "liblog", "libutils"],
++    cflags: ["-Wall", "-Werror"],
++}

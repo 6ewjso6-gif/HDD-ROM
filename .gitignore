@@ -1,0 +1,23 @@
+# 编译产物
+out/
+*.img
+*.zip
+*.bin
+!patches/**/*.zip
+
+# vendor blobs（太大，用 TheMuppets 仓库）
+device-tree/vendor-mk/**/proprietary/
+
+# 缓存
+.ccache/
+node_modules/
+.next/
+__pycache__/
+*.pyc
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 日志
+*.log

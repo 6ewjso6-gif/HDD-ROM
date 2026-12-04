@@ -1,0 +1,26 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] 
+
+--- /dev/null
++++ b/device/xiaomi/polaris/hdd/docs/设置向导弹视觉稿-v4.md
+@@ -0,0 +1,20 @@
++docs: 设置向导欢迎页视觉稿（v4 定稿）
++
++【演进】
++  v1  直接放 fairy_pre 全图 —— 眼徽太小
++  v2  裁眼徽区放大 —— 边缘有硬方块
++  v3  裁 fairy_pre 眼徽区 —— 干净了但硬边方块
++  v4  ✅ 径向渐变遮罩 + 纯黑背景 —— 眼徽光晕融进黑底，定稿
++
++【v4 最终效果】
++  · 游戏原版眼徽（fairy_pre 裁 (620,200)-(1300,880)）
++  · 径向渐变 alpha 遮罩：中心 100%，55% 后渐隐到 0，GaussianBlur 12 羽化
++  · 纯黑背景
++  · 上下胶片边框 film.png
++  · 标题 H.D.D. TERMINAL / HOLLOW DEEP DIVE SYSTEM
++  · 黄绿装饰线 #D7F500 + 菱形
++  · ZZZ Menu 按钮造型（胶囊 + 左侧黄圆三横线）
++  · 四角黄绿 L 形标记
++
++【预览】
++  /sdcard/Download/DSH-Go/设置向导-预览.png

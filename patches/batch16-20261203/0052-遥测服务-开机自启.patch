@@ -1,0 +1,39 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] 遥测服务-开机自启
+
+HDD 自建遥测 · 开机自启
+
+监听三个 action：
+  · BOOT_COMPLETED
+  · LOCKED_BOOT_COMPLETED（direct boot 模式也能启）
+  · QUICKBOOT_POWERON（部分厂商的快速开机）
+
+用 startForegroundService 启动，避免 Android 8+ 后台限制。
+
+--- /dev/null
++++ b/system_ext/app/HddTelemetry/src/com/hdd/telemetry/HddBootReceiver.java
+@@ -0,0 +1,24 @@
++package com.hdd.telemetry;
++
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.util.Log;
++
++/** 开机自启遥测服务 */
++public class HddBootReceiver extends BroadcastReceiver {
++    @Override
++    public void onReceive(Context ctx, Intent intent) {
++        String a = intent.getAction();
++        if (Intent.ACTION_BOOT_COMPLETED.equals(a)
++                || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(a)
++                || "android.intent.action.QUICKBOOT_POWERON".equals(a)) {
++            Log.i("HddTelemetry", "开机，启动遥测服务");
++            try {
++                ctx.startForegroundService(new Intent(ctx, HddTelemetryService.class));
++            } catch (Exception e) {
++                Log.e("HddTelemetry", "启动失败", e);
++            }
++        }
++    }
++}

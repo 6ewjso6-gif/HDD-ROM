@@ -1,0 +1,54 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] device/polaris: 内置组件库（不动产）
+
+把 HDD-Component-Library.zip 打进系统包：
+  /system/etc/hdd/HDD-Component-Library.zip
+
+【不动产原则】
+  · 系统不加载（不是运行时资源）
+  · 删除也能正常启动
+  · 但每个系统包必须包含
+  · 不允许 OTA 增量包删除
+
+【内容】
+  zzzui/                    绝区零官方 UI 组件库（42 组件）
+  fairy-assets/             游戏参考图（4 张）
+  hdd_palette.py            完整色板
+  绝区零现成素材库清单.md     素材清单
+  HDD-ROM实现文档_v1.0.md    整体实现文档
+  00-READ-ME-FIRST.txt      给解包者的说明（含踩坑记录）
+
+【为什么这么做】
+  用户原话：「你以后要是做 OTA 更新的话，解包之后就算别人要解包我们的文件，
+            那也总比人家上网找一大堆好吧，毕竟咱踩过的坑，最好也是不要让
+            以后的人再踩」
+
+--- a/device/xiaomi/polaris/device.mk
++++ b/device/xiaomi/polaris/device.mk
+@@ -1,0 +1,26 @@
++# ============================================================
++# HDD 内置组件库（不动产 / Immovable Asset）
++# ============================================================
++#
++# 这不是系统运行文件。系统不加载，删除也能启动。
++# 留在系统包里是为了让解包者能直接看到完整素材，不用上网到处找。
++#
++# 【必须遵守】
++#   · 每个系统包都必须包含它
++#   · 不允许删除
++#   · 不允许被 OTA 增量包覆盖掉（见下方 OTA 保护）
++#
++# 【位置】
++#   /system/etc/hdd/HDD-Component-Library.zip
++
++# ① 打包进系统
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/prebuilt/assets/HDD-Component-Library.zip:$(TARGET_COPY_OUT_SYSTEM)/etc/hdd/HDD-Component-Library.zip
++
++# ② 创建一个空目录并加说明文件（解包时一眼看到）
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/prebuilt/assets/00-READ-ME-FIRST.txt:$(TARGET_COPY_OUT_SYSTEM)/etc/hdd/00-READ-ME-FIRST.txt
++
++# ③ OTA 保护：禁止增量包删除此目录
++#    在 update_engine 的 blocklist 里排除 /system/etc/hdd/
++#    （见 batch10 补丁 0036-OTA保护）

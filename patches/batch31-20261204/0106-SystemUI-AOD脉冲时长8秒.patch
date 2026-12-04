@@ -1,0 +1,22 @@
+diff --git a/packages/SystemUI/res/values/config.xml b/packages/SystemUI/res/values/config.xml
+index 45d7017..7b8c721 100644
+--- a/packages/SystemUI/res/values/config.xml
++++ b/packages/SystemUI/res/values/config.xml
+@@ -228,7 +228,7 @@
+     <integer name="doze_pickup_vibration_threshold">2000</integer>
+ 
+     <!-- Doze: quick pickup duration to stay in AOD until the next gesture is triggered -->
+-    <integer name="doze_quick_pickup_aod_duration">5000</integer>
++    <integer name="doze_quick_pickup_aod_duration">8000</integer>
+ 
+     <!-- Type of a sensor that provides a low-power estimate of the desired display
+          brightness, suitable to listen to while the device is asleep (e.g. during
+@@ -306,7 +306,7 @@
+     <integer name="doze_pulse_duration_in">100</integer>
+ 
+     <!-- Doze: pulse parameter - once faded in, how long does it stay visible? -->
+-    <integer name="doze_pulse_duration_visible">6000</integer>
++    <integer name="doze_pulse_duration_visible">8000</integer>
+ 
+     <!-- Doze: pulse parameter - how long does it take to fade out? -->
+     <integer name="doze_pulse_duration_out">600</integer>

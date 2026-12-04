@@ -1,0 +1,87 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] device/polaris: 预装 AuraPlayer + PdfViewer（v2 新增）
+
+v1 施工单漏了两个预装应用，现在补上。
+
+【AuraPlayer v1.0.1】
+  包名：btm.m.auraplayer
+  来源：github.com/ColdP/AuraPlayer releases v1.0.1
+  下载：AuraPlayer-v1.0.1-Fix.apk（11M）
+  minSdk 33 / targetSdk 37
+  许可：AGPL-3.0
+
+  权限 13 项，其中关键的是：
+    · moe.shizuku.manager.permission.API_V23  ← 支持 Shizuku 提权
+    · REQUEST_INSTALL_PACKAGES                ← 应用内更新
+    · SYSTEM_ALERT_WINDOW                     ← 悬浮窗
+
+  ⚠ AGPL 合规：必须原样预装，不能修改
+  ⚠ 我们不装 Shizuku（系统级不需要），但需验证 App 是否硬依赖
+
+【GrapheneOS PDF Viewer 33】
+  包名：app.grapheneos.pdfviewer
+  来源：github.com/GrapheneOS/PdfViewer releases 33
+  下载：PdfViwer-33.apk（4.7M，注意官方文件名是 PdfViwer 少个 e）
+  minSdk 26 / targetSdk 37
+  许可：Apache-2.0
+
+  权限：**只有 1 项内部广播权限，零危险权限**
+  这符合之前审计的「PDF 阅读器应无权限」要求。
+  用系统 PdfRenderer，不打包第三方 PDF 引擎。
+
+【兼容性风险（必须真机验证）】
+  两个应用都是 targetSdk 37（Android 17），我们的 ROM 是 Android 15（API 35）。
+
+  targetSdk > 系统 API 不会拒绝安装（minSdk 才是硬门槛），但：
+    · 应用可能调用 Android 16/17 才有的 API → NoSuchMethodError
+    · 系统按更新版本行为对待，但我们没有那些行为
+    · 实际风险：中等
+
+  若验证失败：
+    A. 找 targetSdk ≤ 35 的旧版本
+    B. 改 APK 的 targetSdk（**破坏 AGPL 合规**）
+    C. 放弃预装，用户手动装
+
+【放哪】
+  /system/app/AuraPlayer/AuraPlayer.apk
+  /system/app/PdfViewer/PdfViewer.apk
+  ↑ Android 7+ 要求每个系统应用在自己的子目录里
+  ↑ 直接放 /system/app/Xxx.apk 部分 ROM 不识别
+
+【红线】
+  · AuraPlayer 必须原样预装（AGPL）
+  · 每个系统应用必须有自己的子目录
+  · PdfViewer 不要加任何权限（它本来就不需要）
+  · 两个都不进 priv-app（不需要特权）
+
+--- a/device/xiaomi/polaris/device.mk
++++ b/device/xiaomi/polaris/device.mk
+@@ -1,0 +1,28 @@
++# ============================================================
++# HDD 预装第三方应用（v2 新增）
++# ============================================================
++
++# ----- AuraPlayer v1.0.1（AGPL-3.0，必须未修改原样预装）-----
++# 包名：btm.m.auraplayer
++# minSdk 33 / targetSdk 37
++# 直接放 /system/app/，不做任何修改（AGPL 合规要求）
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/prebuilt/apps/AuraPlayer.apk:$(TARGET_COPY_OUT_SYSTEM)/app/AuraPlayer/AuraPlayer.apk
++
++# ----- GrapheneOS PDF Viewer 33 -----
++# 包名：app.grapheneos.pdfviewer
++# minSdk 26 / targetSdk 37
++# 零危险权限，只用系统 PdfRenderer
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/prebuilt/apps/PdfViewer.apk:$(TARGET_COPY_OUT_SYSTEM)/app/PdfViewer/PdfViewer.apk
++
++# ----- Fairy（priv-app，需 platform 签名）-----
++# 包名：com.hdd.fairy
++# 这个不在 prebuilt，是构建时从 HDD-ROM_成品 签名后放入
++# PRODUCT_COPY_FILES += \
++#     $(LOCAL_PATH)/prebuilt/priv-app/Fairy/Fairy.apk:$(TARGET_COPY_OUT_SYSTEM)/priv-app/Fairy/Fairy.apk
++
++# ----- 绳网（普通应用）-----
++# 包名：com.hdd.interknot
++# PRODUCT_COPY_FILES += \
++#     $(LOCAL_PATH)/prebuilt/apps/InterKnot.apk:$(TARGET_COPY_OUT_SYSTEM)/app/InterKnot/InterKnot.apk

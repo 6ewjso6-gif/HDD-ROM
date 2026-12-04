@@ -1,0 +1,124 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] 控制中心-背景修正为纯黑
+
+【修正】之前用深蓝 #0A0F1A 做背景，用户说「深蓝我不喜欢，HDD 主体是黑色」。
+  现在：纯黑 #000000（深色）/ 米白 #FDF5E6（浅色）
+  只改颜色，磁贴位置/数量/布局完全不动（依据施工单 §3）
+  刚柔并济：横幅斜切收尾（刚）+ 圆角过渡（柔）
+
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/qs/hdd/HddQsBackground.kt
+@@ -0,0 +1,113 @@
++package com.android.systemui.qs.hdd
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.view.View
++
++/**
++ * HDD 控制中心背景 —— 只改颜色，不改布局
++ *
++ * 依据施工单 §3：「只改 QSTileView 背景 drawable + colors.xml 双套，布局时钟逻辑不动」
++ *
++ * 刚柔并济：
++ *   刚：顶部通栏横幅（斜切收尾）
++ *   柔：背景整体圆角过渡（顶部 24dp）
++ *
++ * 双主题自动跟随：
++ *   浅色：米白 #FDF5E6
++ *   深色：纯黑 #000000（不是深蓝）
++ */
++class HddQsBackground(context: Context) : View(context) {
++
++    var brightness: Float = 0.5f
++        set(v) { field = v.coerceIn(0f, 1f); invalidate() }
++    var darkMode: Boolean = true
++        set(v) { field = v; invalidate() }
++
++    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
++    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
++    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++
++    init {
++        textPaint.isFakeBoldText = true
++        textPaint.letterSpacing = 0.12f
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++        val w = width.toFloat()
++        val h = height.toFloat()
++        if (w <= 0 || h <= 0) return
++        val d = resources.displayMetrics.density
++
++        // 配色
++        val bg = if (darkMode) "#000000" else "#FDF5E6"
++        val panel = if (darkMode) "#0A0A0A" else "#FFF8E7"
++        val accent = if (darkMode) "#C9F8FF" else "#E6A800"
++        val line = if (darkMode) "#003070" else "#FFD23F"
++        val textDim = if (darkMode) "#5C7A8C" else "#8A8A8A"
++
++        // 全屏背景（纯黑 / 米白）
++        canvas.drawColor(Color.parseColor(bg))
++
++        // ==== 【刚】顶部通栏横幅（斜切收尾，不是直角）====
++        val bannerH = 72f * d
++        val cutW = 28f * d
++        val bannerPath = android.graphics.Path()
++        bannerPath.moveTo(0f, 0f)
++        bannerPath.lineTo(w, 0f)
++        bannerPath.lineTo(w - cutW, bannerH)   // 斜切
++        bannerPath.lineTo(0f, bannerH)
++        bannerPath.close()
++
++        fillPaint.color = Color.parseColor(panel)
++        canvas.drawPath(bannerPath, fillPaint)
++        linePaint.strokeWidth = 1f * d
++        linePaint.color = Color.parseColor(line)
++        linePaint.alpha = 77
++        canvas.drawPath(bannerPath, linePaint)
++
++        // 标题（字距拉开，终端感）
++        textPaint.textSize = 18f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor(accent)
++        canvas.drawText("H.D.D.", 20f * d, 32f * d, textPaint)
++        textPaint.textSize = 10f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor(textDim)
++        canvas.drawText("CONTROL TERMINAL", 20f * d, 50f * d, textPaint)
++
++        // ==== 亮度条：只改颜色，轨道布局保持原生位置 ====
++        // 原生在底部，我们只换配色
++        val barY = h - 64f * d
++        val barH = 28f * d
++        val barLeft = 20f * d
++        val barRight = w - 20f * d
++
++        // 轨道（圆角 12dp → 柔）
++        fillPaint.color = Color.parseColor(panel)
++        canvas.drawRoundRect(barLeft, barY, barRight, barY + barH, 12f * d, 12f * d, fillPaint)
++
++        // 进度（渐变：line → accent）
++        val fillRight = barLeft + (barRight - barLeft) * brightness
++        val grad = android.graphics.LinearGradient(
++            barLeft, barY, barRight, barY,
++            Color.parseColor(line), Color.parseColor(accent),
++            android.graphics.Shader.TileMode.CLAMP
++        )
++        fillPaint.shader = grad
++        canvas.drawRoundRect(barLeft, barY, fillRight, barY + barH, 12f * d, 12f * d, fillPaint)
++        fillPaint.shader = null
++
++        // 描边
++        linePaint.color = Color.parseColor(line)
++        linePaint.alpha = 100
++        canvas.drawRoundRect(barLeft, barY, barRight, barY + barH, 12f * d, 12f * d, linePaint)
++
++        // 标签
++        textPaint.textSize = 9f * resources.displayMetrics.scaledDensity
++        textPaint.color = Color.parseColor(textDim)
++        textPaint.isFakeBoldText = false
++        canvas.drawText("BRIGHTNESS  ${(brightness * 100).toInt()}%", barLeft, barY - 8f * d, textPaint)
++    }
++}

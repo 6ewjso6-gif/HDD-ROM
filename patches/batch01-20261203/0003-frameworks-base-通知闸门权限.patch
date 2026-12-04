@@ -1,0 +1,27 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] core: HDD 通知闸门所需系统权限声明
+
+【为什么】自建推送服务 HddPushCenter 需要系统级权限才能拦截/转发通知
+
+【两个权限】
+  com.hdd.push.permission.GATE   signature|privileged —— 闸门控制
+  com.hdd.push.permission.SEND   signature —— 发送通知
+
+【闸门逻辑】
+  FCM 和普通 App 通知统一走闸门，按渠道降级/营销过滤后再显示
+
+diff --git a/core/res/AndroidManifest.xml b/core/res/AndroidManifest.xml
+--- a/core/res/AndroidManifest.xml
++++ b/core/res/AndroidManifest.xml
+@@ -6091,6 +6091,11 @@
+     <!-- Allows an application to be the status bar.  Currently used only by SystemUI.apk
+         @hide
+         @SystemApi -->
++    <!-- ===== HDD: 自建推送服务（通知闸门）所需权限 ===== -->
++    <permission android:name="com.hdd.push.permission.GATE"
++        android:protectionLevel="signature|privileged" />
++    <permission android:name="com.hdd.push.permission.SEND"
++        android:protectionLevel="signature" />
+     <permission android:name="android.permission.STATUS_BAR_SERVICE"
+         android:protectionLevel="signature|recents" />
+ 

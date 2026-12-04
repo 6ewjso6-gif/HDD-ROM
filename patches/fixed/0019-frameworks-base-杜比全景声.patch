@@ -1,0 +1,29 @@
+From: HDD-ROM <hdd@local>
+Subject: [PATCH] audio: 杜比全景声支持（Atmos，非 Vision）
+
+【关键区分】
+  Dolby Vision = HDR 显示技术 → 需要 OLED ✓ 认证，MIX 2S 是 IPS LCD，**不可能**
+  Dolby Atmos  = 空间音频 → 纯软件，Android 13+ 有 Spatializer API，**可行**
+
+【实现】
+  config_use_spatial_audio = true
+  config_spatializer_effect = dolby_atmos
+
+【已知边界】
+  MIX 2S 只有双扬声器，Atmos 的「头顶声场」效果有限
+  需要 dolby 的 Spatializer 库，可能要另行提取
+
+diff --git a/core/res/res/values/config.xml b/core/res/res/values/config.xml
+--- a/core/res/res/values/config.xml
++++ b/core/res/res/values/config.xml
+@@ -8074,4 +8074,10 @@
+ 
+     <!-- Whether to explicitly disable the Video capability over IWLAN when Wi-Fi Calling is turned off. -->
+     <bool name="config_disable_video_capability_when_wfc_off">false</bool>
++
++    <!-- ===== HDD: 杜比全景声（Atmos，非 Vision）=====
++         MIX 2S 是 IPS LCD，Dolby Vision（HDR）不可能实现
++         但 Dolby Atmos（空间音频）是纯软件，可通过 Spatializer 实现 -->
++    <bool name="config_use_spatial_audio">true</bool>
++    <string name="config_spatializer_effect">dolby_atmos</string>
+ </resources>
