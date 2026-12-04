@@ -1,0 +1,29 @@
+{
+  "updated": "2026-12-04T15:30:00Z",
+  "latest": {
+    "tag": "v0.1.0-test",
+    "name": "v0.1.0-test · 链路验证包",
+    "android": "Android 17",
+    "device": "polaris",
+    "prerelease": true,
+    "published": "2026-12-04",
+    "note": "⚠️ 这不是可刷机的 ROM，仅用于验证下载链路",
+    "assets": [
+      {
+        "name": "HDD-ROM-TEST-20261204.zip",
+        "size": 1902,
+        "sha256": null,
+        "url": "https://github.com/6ewjso6-gif/HDD-ROM/releases/download/v0.1.0-test/HDD-ROM-TEST-20261204.zip"
+      }
+    ]
+  },
+  "all": [
+    {
+      "tag": "v0.1.0-test",
+      "name": "v0.1.0-test · 链路验证包",
+      "prerelease": true,
+      "published": "2026-12-04",
+      "url": "https://github.com/6ewjso6-gif/HDD-ROM/releases/tag/v0.1.0-test"
+    }
+  ]
+}
